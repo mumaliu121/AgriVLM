@@ -32,19 +32,58 @@ class DataCollector:
     # ── PlantVillage ──
     def download_plant_village(
         self,
-        source_url: str,
         target_dir: str = "images/plant_village",
+        num_samples: int | None = None,
     ) -> int:
-        """下载 PlantVillage 图像。
+        """从 HuggingFace 下载 PlantVillage 图像。
 
-        实际下载逻辑使用 huggingface datasets 或直接爬取；
-        这里只搭框架，返回下载文件数。
+        使用 huggingface_hub 加载数据集，保存到本地。
         """
         target = self.data_root / target_dir
         target.mkdir(parents=True, exist_ok=True)
         logger.info(f"[PlantVillage] 目标目录: {target}")
-        logger.info("[PlantVillage] 请使用 huggingface_hub 或手动下载后放入上述目录")
-        return 0
+
+        try:
+            from huggingface_hub import HfApi
+            api = HfApi()
+
+            # 使用 stanford-cs-plants/PlantVillage
+            dataset_name = "stanford-cs-plants/PlantVillage"
+            logger.info(f"下载数据集: {dataset_name}")
+
+            # 下载图像到本地（按类别分文件夹）
+            downloaded = 0
+            for split in ["train"]:
+                files = api.list_repo_files(dataset_name, repo_type="dataset")
+                for filename in files:
+                    if not any(filename.endswith(ext) for ext in [".jpg", ".jpeg", ".png"]):
+                        continue
+                    if num_samples and downloaded >= num_samples:
+                        break
+                    # 推断类别（从文件名或路径）
+                    category = filename.split("/")[0] if "/" in filename else "unknown"
+                    dest_dir = target / category
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest = dest_dir / filename.split("/")[-1]
+                    if not dest.exists():
+                        api.hf_hub_download(
+                            repo_id=dataset_name,
+                            repo_type="dataset",
+                            filename=filename,
+                            local_dir=str(target),
+                        )
+                        downloaded += 1
+                        logger.info(f"下载: {filename} → {dest}")
+
+            logger.info(f"[PlantVillage] 下载完成: {downloaded} 张图像")
+            return downloaded
+
+        except ImportError:
+            logger.warning("huggingface_hub 未安装，请执行: pip install huggingface_hub")
+            return 0
+        except Exception as e:
+            logger.error(f"[PlantVillage] 下载失败: {e}")
+            return 0
 
     # ── 农技文本 ──
     def ingest_text_documents(
