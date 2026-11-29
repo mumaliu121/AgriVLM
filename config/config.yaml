@@ -1,0 +1,170 @@
+# AgriVLM 全局配置
+project:
+  name: "AgriVLM"
+  description: "作物病虫害多模态诊断与农技问答模型"
+  seed: 42
+
+# 路径
+paths:
+  data_root: "data"
+  model_output: "checkpoints"
+  log_dir: "logs"
+  eval_reports: "eval/reports"
+
+# Stage 0: 领域继续预训练
+stage0:
+  enabled: true
+  model: "Qwen2.5-1.5B"
+  data_config:
+    total_tokens: 300_000_000   # 3 亿 token
+    ratios:
+      standards: 0.30           # 国家标准
+      manuals: 0.25             # 栽培手册
+      papers: 0.20              # 论文
+      qa_pairs: 0.15            # 农技问答
+      general: 0.10             # 通用文本
+  training:
+    seq_len: 2048
+    batch_size: 8
+    learning_rate: 2.0e-5
+    weight_decay: 0.01
+    epochs: 1
+    warmup_ratio: 0.03
+    bf16: true
+    gradient_checkpointing: true
+  eval:
+    held_out_fraction: 0.05
+    ppl_metric: "perplexity"
+    cloze_terms: 200           # 术语完形填空样本数
+
+# Stage 1: CLIP 式图文对齐
+stage1:
+  enabled: true
+  image_encoder: "siglip-so400m-patch14-384"
+  text_encoder: "shibing6241212/chara_clip_vit_large"
+  data:
+    num_pairs: 100_000         # 10 万图文对
+    hard_negatives_per_batch: 8
+  training:
+    batch_size: 256
+    learning_rate: 1.0e-5
+    epochs: 20
+    temperature_init: 0.07
+    temperature_learnable: true
+    loss: "infonce"
+    weight_decay: 0.01
+  eval:
+    recall_ks: [1, 5, 10]
+    clip_score_batch: 500
+
+# Stage 2: 多模态 SFT
+stage2:
+  enabled: true
+  model: "Qwen/Qwen2.5-VL-7B-Instruct"
+  baseline_models:
+    - "LLaVA-OneVision-7B"
+    - "InternVL2.5-8B"
+  method: "qlora"             # lora | qlora
+  lora:
+    r: 32
+    alpha: 64
+    dropout: 0.05
+    target_modules:
+      - q_proj
+      - k_proj
+      - v_proj
+      - o_proj
+      - gate_proj
+      - up_proj
+      - down_proj
+  training:
+    batch_size: 4
+    gradient_accumulation_steps: 4
+    learning_rate: 1.0e-4
+    epochs: 3
+    bf16: true
+    quantization_bit: 4
+    gradient_checkpointing: true
+    warmup_ratio: 0.05
+    max_seq_len: 4096
+    num_data: 50_000          # 5 万条指令数据
+  projector:
+    enabled: true             # LLaVA 式消融
+    type: "mlp"
+    hidden_dim: 1024
+  eval:
+    top_k: [1, 5]
+    macro_f1: true
+
+# Stage 3: 偏好对齐
+stage3:
+  enabled: true
+  method: "dpo"              # dpo | orpo | ppo_compare
+  data:
+    num_preference_pairs: 5000
+  training:
+    learning_rate: 5.0e-6
+    epochs: 1
+    beta: 0.1                # DPO temperature
+    batch_size: 2
+    gradient_accumulation_steps: 8
+    bf16: true
+  eval:
+    expert_win_rate: true
+    safety_violation_rate: true
+    citation_accuracy: true
+
+# Stage 4: RAG + Prompt + 评估
+stage4:
+  rag:
+    enabled: true
+    embedding_model: "BAAI/bge-m3"
+    reranker_model: "BAAI/bge-reranker-v2-m3"
+    vector_store: "faiss"
+    index_name: "agri_knowledge_base"
+    top_k_retrieve: 10
+    top_k_rerank: 5
+    chunk_size: 512
+    chunk_overlap: 64
+    sources:
+      - "pesticide_labels"
+      - "cultivation_manuals"
+      - "crop_disease_guides"
+  prompt:
+    use_few_shot: true
+    few_shot_per_disease: 3
+    chain_of_thought: true
+    structured_output: true
+    self_consistency_samples: 3
+    low_confidence_threshold: 0.5
+    reject_on_low_confidence: true
+  eval:
+    fact_accuracy_threshold: 0.85
+    citation_accuracy_threshold: 0.90
+    safety_violation_threshold: 0.0
+    no_grounding_rate_threshold: 0.05
+    robustness:
+      blur_levels: [0.3, 0.5, 0.7]
+      occlusion_ratios: [0.2, 0.4]
+      low_light: true
+      growth_stages: ["seedling", "vegetative", "flowering", "fruiting"]
+
+# 部署
+deploy:
+  vllm:
+    model: "checkpoints/stage2/final"
+    tensor_parallel_size: 1
+    gpu_memory_utilization: 0.85
+    max_num_seqs: 32
+    quantization: "fp8"
+  fastapi:
+    host: "0.0.0.0"
+    port: 8000
+    endpoints:
+      - "/diagnose"
+      - "/qa"
+      - "/feedback"
+      - "/health"
+  cache:
+    redis_url: "redis://localhost:6379/0"
+    cache_ttl: 3600

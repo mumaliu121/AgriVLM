@@ -1,0 +1,209 @@
+# ── 多阶段：训练镜像 + 推理镜像分离
+version: "3.8"
+
+services:
+  # ══════════════════════════════════════════
+  # 阶段 1：数据工程（CPU 即可）
+  # ══════════════════════════════════════════
+  data:
+    build:
+      context: .
+      target: data
+      dockerfile: Dockerfile
+    container_name: agrivlm-data
+    volumes:
+      - ./data:/workspace/data
+      - ./config:/workspace/config
+    command: ["data"]
+    # 跑完即退，checkpoint 已落盘
+
+  # ══════════════════════════════════════════
+  # 阶段 0：领域预训练（GPU）
+  # ══════════════════════════════════════════
+  stage0:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agrivlm-stage0
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+      - ./hf_cache:/workspace/hf_cache
+      - ./logs:/workspace/logs
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+      - WANDB_API_KEY=${WANDB_API_KEY}
+    command: ["stage0"]
+    stop_grace_period: 5m
+
+  # ══════════════════════════════════════════
+  # 阶段 1：CLIP 对齐（GPU）
+  # ══════════════════════════════════════════
+  stage1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agrivlm-stage1
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+      - ./hf_cache:/workspace/hf_cache
+      - ./logs:/workspace/logs
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+      - WANDB_API_KEY=${WANDB_API_KEY}
+    command: ["stage1"]
+    stop_grace_period: 5m
+
+  # ══════════════════════════════════════════
+  # 阶段 2：多模态 SFT（GPU，4-bit QLoRA）
+  # ══════════════════════════════════════════
+  stage2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agrivlm-stage2
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+      - ./hf_cache:/workspace/hf_cache
+      - ./logs:/workspace/logs
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+      - WANDB_API_KEY=${WANDB_API_KEY}
+    command: ["stage2"]
+    stop_grace_period: 10m
+
+  # ══════════════════════════════════════════
+  # 阶段 3：DPO/ORPO（GPU）
+  # ══════════════════════════════════════════
+  stage3:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agrivlm-stage3
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+      - ./hf_cache:/workspace/hf_cache
+      - ./logs:/workspace/logs
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+      - WANDB_API_KEY=${WANDB_API_KEY}
+    command: ["stage3"]
+    stop_grace_period: 5m
+
+  # ══════════════════════════════════════════
+  # 阶段 4：RAG + 评估（GPU + CPU）
+  # ══════════════════════════════════════════
+  stage4:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agrivlm-stage4
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - ./data:/workspace/data
+      - ./checkpoints:/workspace/checkpoints
+      - ./eval:/workspace/eval
+      - ./hf_cache:/workspace/hf_cache
+      - ./logs:/workspace/logs
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+      - WANDB_API_KEY=${WANDB_API_KEY}
+    command: ["stage4"]
+    stop_grace_period: 5m
+
+  # ══════════════════════════════════════════
+  # 推理服务（vLLM + FastAPI，常驻）
+  # ══════════════════════════════════════════
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agrivlm-api
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./checkpoints:/workspace/checkpoints
+      - ./hf_cache:/workspace/hf_cache
+      - ./logs:/workspace/logs
+      - ./data:/workspace/data
+    environment:
+      - CUDA_VISIBLE_DEVICES=0
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - redis
+    command: ["serve"]
+    restart: unless-stopped
+
+  # ══════════════════════════════════════════
+  # 缓存
+  # ══════════════════════════════════════════
+  redis:
+    image: redis:7-alpine
+    container_name: agrivlm-redis
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+  # ══════════════════════════════════════════
+  # 前端 Demo
+  # ══════════════════════════════════════════
+  frontend:
+    image: nginx:alpine
+    container_name: agrivlm-frontend
+    ports:
+      - "3000:80"
+    volumes:
+      - ./deploy/frontend:/usr/share/nginx/html:ro
+    restart: unless-stopped
+    depends_on:
+      - api

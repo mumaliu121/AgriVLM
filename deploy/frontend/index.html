@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AgriVLM — 作物病虫害诊断</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>🌱 AgriVLM</h1>
+      <p>作物病虫害多模态诊断与农技问答</p>
+    </header>
+
+    <!-- 诊断表单 -->
+    <section class="diagnose">
+      <h2>病害诊断</h2>
+      <form id="diagnoseForm">
+        <div class="image-upload">
+          <label for="image">上传叶片/果实照片</label>
+          <input type="file" id="image" accept="image/*" required />
+          <div id="preview" class="preview"></div>
+        </div>
+        <div class="form-group">
+          <label for="crop">作物名称</label>
+          <input type="text" id="crop" placeholder="番茄、黄瓜、辣椒…" />
+        </div>
+        <div class="form-group">
+          <label for="desc">症状描述</label>
+          <textarea id="desc" rows="3" placeholder="叶片出现黄色斑点，边缘焦枯…"></textarea>
+        </div>
+        <button type="submit">开始诊断</button>
+      </form>
+    </section>
+
+    <!-- 诊断结果 -->
+    <section id="result" class="result" style="display:none">
+      <h2>诊断结果</h2>
+      <div class="result-card">
+        <div class="diag-row">
+          <span class="label">诊断</span>
+          <span id="diag-text"></span>
+        </div>
+        <div class="diag-row">
+          <span class="label">置信度</span>
+          <span id="conf-text"></span>
+        </div>
+        <div class="diag-row">
+          <span class="label">防治建议</span>
+          <span id="treat-text"></span>
+        </div>
+        <div class="diag-row">
+          <span class="label">用药安全</span>
+          <span id="safety-text"></span>
+        </div>
+        <div class="diag-row">
+          <span class="label">风险等级</span>
+          <span id="risk-text"></span>
+        </div>
+        <div class="diag-row" id="follow-up-row" style="display:none">
+          <span class="label">追问</span>
+          <span id="follow-text"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 农技问答 -->
+    <section class="qa">
+      <h2>农技问答</h2>
+      <form id="qaForm">
+        <div class="form-group">
+          <label>问题</label>
+          <input type="text" id="qa-input" placeholder="番茄早疫病用什么药？" />
+        </div>
+        <button type="submit">提问</button>
+      </form>
+      <div id="qa-result" style="display:none" class="qa-result">
+        <div class="diag-row">
+          <span class="label">回答</span>
+          <span id="qa-answer"></span>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <p>AgriVLM v0.1 · 作物病虫害多模态诊断与农技问答模型</p>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

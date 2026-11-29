@@ -1,0 +1,36 @@
+# 数据
+data/raw/
+data/processed/
+data/**/*.jsonl
+data/**/*.jpg
+data/**/*.png
+data/**/*.pdf
+
+# 模型检查点
+checkpoints/
+hf_cache/
+
+# 日志
+logs/
+
+# 评估输出
+eval/reports/
+
+# 缓存
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.wandb/
+
+# Docker 数据卷
+hf_cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# 环境
+.env
+venv/

@@ -1,0 +1,154 @@
+/* AgriVLM 前端样式 */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: #f5f5f5;
+  color: #333;
+  line-height: 1.6;
+}
+
+.container {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 20px;
+}
+
+header {
+  text-align: center;
+  padding: 30px 0;
+}
+
+header h1 {
+  font-size: 2rem;
+  color: #2e7d32;
+}
+
+header p {
+  color: #666;
+  font-size: 0.95rem;
+  margin-top: 4px;
+}
+
+.diagnose, .qa {
+  background: white;
+  border-radius: 12px;
+  padding: 24px;
+  margin-bottom: 24px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+}
+
+.diagnose h2, .qa h2 {
+  font-size: 1.2rem;
+  color: #1a1a1a;
+  margin-bottom: 16px;
+}
+
+.image-upload {
+  margin-bottom: 16px;
+}
+
+.image-upload label {
+  display: block;
+  font-size: 0.9rem;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.image-upload input[type="file"] {
+  width: 100%;
+  padding: 10px;
+  border: 2px dashed #ccc;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.preview {
+  margin-top: 8px;
+  max-height: 200px;
+  text-align: center;
+}
+
+.preview img {
+  max-width: 100%;
+  max-height: 200px;
+  border-radius: 8px;
+}
+
+.form-group {
+  margin-bottom: 14px;
+}
+
+.form-group label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #555;
+  margin-bottom: 4px;
+}
+
+.form-group input, .form-group textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  font-size: 0.95rem;
+}
+
+.form-group input:focus, .form-group textarea:focus {
+  outline: none;
+  border-color: #4caf50;
+  box-shadow: 0 0 0 3px rgba(76,175,80,0.15);
+}
+
+button {
+  width: 100%;
+  padding: 12px;
+  background: #2e7d32;
+  color: white;
+  font-size: 1rem;
+  font-weight: 600;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+button:hover { background: #1b5e20; }
+button:disabled { background: #ccc; cursor: not-allowed; }
+
+.result-card {
+  background: #f8f8f8;
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.diag-row {
+  display: flex;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid #eee;
+}
+
+.diag-row:last-child { border-bottom: none; }
+
+.diag-row .label {
+  min-width: 80px;
+  font-weight: 600;
+  font-size: 0.85rem;
+  color: #666;
+}
+
+.qa-result {
+  background: #f0f8f0;
+  border-radius: 8px;
+  padding: 16px;
+  margin-top: 12px;
+}
+
+footer {
+  text-align: center;
+  padding: 20px 0;
+  color: #999;
+  font-size: 0.8rem;
+}
