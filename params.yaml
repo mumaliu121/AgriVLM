@@ -1,0 +1,39 @@
+# AgriVLM 训练参数
+project:
+  seed: 42
+
+stage0:
+  model: Qwen/Qwen2.5-1.5B
+  seq_len: 2048
+  batch_size: 8
+  learning_rate: 2.0e-5
+  epochs: 1
+  total_tokens: 300000000
+
+stage1:
+  image_model: siglip-so400m-patch14-384
+  batch_size: 256
+  learning_rate: 1.0e-5
+  epochs: 20
+  temperature: 0.07
+
+stage2:
+  model: Qwen/Qwen2.5-VL-7B-Instruct
+  method: qlora
+  lora_r: 32
+  lora_alpha: 64
+  learning_rate: 1.0e-4
+  epochs: 3
+  quantization_bit: 4
+
+stage3:
+  method: dpo
+  beta: 0.1
+  learning_rate: 5.0e-6
+  epochs: 1
+
+stage4:
+  embedding_model: BAAI/bge-m3
+  reranker_model: BAAI/bge-reranker-v2-m3
+  top_k_retrieve: 10
+  top_k_rerank: 5

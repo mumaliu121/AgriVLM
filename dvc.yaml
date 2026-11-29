@@ -1,0 +1,44 @@
+# DVC 数据管道定义
+# 每个 pipeline 阶段的输出使用独立目录，避免冲突
+
+stages:
+
+  # ── 数据采集 ──
+  collect:
+    cmd: python run_stage0_collect.py
+    deps:
+      - scripts/01_collect_data.sh
+    outs:
+      - data/raw/metadata/
+
+  # ── 数据清洗 ──
+  clean:
+    cmd: python run_stage0_clean.py
+    deps:
+      - data/raw/metadata/
+    outs:
+      - data/processed/cleaned/
+
+  # ── 图文对过滤（CLIP 相似度） ──
+  filter_pairs:
+    cmd: python run_stage1_filter.py
+    deps:
+      - data/processed/cleaned/clip_pairs_raw.jsonl
+    outs:
+      - data/processed/filtered/
+
+  # ── 标注导出（Label Studio） ──
+  export_annotations:
+    cmd: python run_annotation_export.py
+    deps:
+      - data/raw/annotations/label_studio_export.json
+    outs:
+      - data/processed/annotations/
+
+  # ── 知识库分块 + 向量化（RAG 索引） ──
+  build_rag_index:
+    cmd: python run_stage4_index.py
+    deps:
+      - data/raw/text/knowledge_base/
+    outs:
+      - checkpoints/stage4/knowledge_index/

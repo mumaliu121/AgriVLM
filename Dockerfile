@@ -73,6 +73,14 @@ COPY eval/ /workspace/eval/
 COPY deploy/ /workspace/deploy/
 COPY tests/ /workspace/tests/
 COPY *.py /workspace/
+COPY .dvc/ /workspace/.dvc/
+COPY dvc.yaml /workspace/
+COPY .dvcignore /workspace/
+
+# 初始化 DVC（在容器内）
+RUN cd /workspace && dvc init --quiet || true \
+    && dvc remote add -d local_remote /workspace/.dvc/cache \
+    && dvc config core.autostage false
 
 # 启动脚本（默认跑 API 服务）
 COPY docker/entrypoint.sh /workspace/entrypoint.sh

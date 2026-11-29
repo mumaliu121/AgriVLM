@@ -1,0 +1,8 @@
+# 不纳入 DVC 管理的文件/目录
+/.git/
+/__pycache__/
+/*.pyc
+/eval/reports/
+/hf_cache/
+/logs/
+/.dvc/cache/

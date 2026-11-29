@@ -17,6 +17,12 @@ mkdir -p data/raw/{images,text,image_text_pairs} \
          logs \
          eval/reports
 
+# DVC: 拉取数据（如果 DVC 有数据）
+if [ -d ".dvc" ]; then
+    echo "▶ DVC: 拉取数据..."
+    dvc pull || echo "⚠ DVC pull 失败（数据可能尚未上传）"
+fi
+
 case "${STAGE}" in
     stage0)
         echo "▶ Stage 0: 领域继续预训练"
