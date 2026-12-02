@@ -1,4 +1,4 @@
-# 数据
+﻿# 数据 — 体积大，交给 DVC 或手动拷贝到容器
 data/raw/
 data/processed/
 data/**/*.jsonl
@@ -23,9 +23,6 @@ __pycache__/
 .pytest_cache/
 .wandb/
 
-# Docker 数据卷
-hf_cache/
-
 # IDE
 .idea/
 .vscode/
@@ -34,3 +31,6 @@ hf_cache/
 # 环境
 .env
 venv/
+
+# DVC 本地缓存
+.dvc/cache/

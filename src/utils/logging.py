@@ -28,7 +28,7 @@ def setup_logger(
         format=(
             "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | "
             "<level>{level: <8}</level> | "
-            "<cyan>{name}</cyan>:<function> - "
+            "<cyan>{name}</cyan>:{function} - "
             "<level>{message}</level>"
         ),
         colorize=True,
