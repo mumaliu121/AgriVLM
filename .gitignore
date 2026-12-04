@@ -1,17 +1,25 @@
-﻿# 数据 — 体积大，交给 DVC 或手动拷贝到容器
-data/raw/
-data/processed/
+# 数据 — 权重/大文件进 DVC，元数据进 Git
+data/raw/**
+data/processed/**
 data/**/*.jsonl
 data/**/*.jpg
 data/**/*.png
 data/**/*.pdf
+# 允许 DVC 元数据进 Git
+!data/**/*.dvc
+!data/**/*.lock
 
 # 模型检查点 — 权重留在本地，DVC 元数据进 Git
 checkpoints/**/*.safetensors
 checkpoints/**/*.bin
 checkpoints/**/*.pt
 checkpoints/**/*.pth
+# 中间检查点只留本地，仓库只保留 final 元数据
+checkpoints/**/checkpoint-*/
 hf_cache/
+
+# 本地模型权重（约 3GB，不进 Git）
+models/
 
 # 日志
 logs/
@@ -37,3 +45,4 @@ venv/
 
 # DVC 本地缓存
 .dvc/cache/
+dvc-cache/
