@@ -7,7 +7,7 @@
 作物病虫害多模态诊断与农技问答模型（AgriVLM），覆盖：
 - 多模态数据（PlantVillage 30,247 张）
 - CLIP 图文对齐（Stage 1，代码就绪）
-- LLM SFT/DPO（Stage 2-3，当前正在执行）
+- LLM SFT/DPO（Stage 2-3，已完成）
 - 多模态 RAG + 评估（Stage 4）
 - FastAPI + vLLM 部署
 
@@ -31,11 +31,11 @@
 │       └── summary.json       # 统计摘要
 ├── src/
 │   ├── data/                   # 采集/清洗/标注/格式
-│   ├── stage0/                 # 领域预训练（代码就绪，未跑）
+│   ├── stage0/                 # 领域预训练（QLoRA 冒烟通过）
 │   ├── stage1/                 # CLIP 对齐（代码就绪，未跑）
-│   ├── stage2/sft.py           # ✅ 当前正在执行的 SFT
-│   ├── stage3/                 # DPO/ORPO（代码就绪，未跑）
-│   └── stage4/                 # RAG + Prompt + Safety（代码就绪，未跑）
+│   ├── stage2/sft.py           # ✅ SFT 已完成
+│   ├── stage3/                 # ✅ DPO（偏好对生成 + QLoRA 训练）
+│   └── stage4/                 # 🔄 评估 + 知识库生成（RAG 索引待做）
 ├── deploy/
 │   ├── api/                    # FastAPI 服务
 │   ├── frontend/               # Web 前端
@@ -51,23 +51,36 @@
 ## 当前进度
 
 ### ✅ 已完成
-- 项目骨架（58 文件）已推送到 GitHub `mumaliu121/AgriVLM`
+- 项目骨架已推送到 GitHub `mumaliu121/AgriVLM`
 - PlantVillage 30,247 张图像已解析为 4 种训练数据
-- 本地模型缓存 `models/Qwen2.5-1.5B-Instruct/` 就绪
+- 本地模型缓存 `models/Qwen2.5-1.5B-Instruct/` 就绪（约 3GB，不进 Git）
+- **Stage 0 领域预训练冒烟通过（2026-12-03）**
+  - 生成 40 条农业文本 → `data/processed/stage0_mixed.jsonl`
+  - 4bit QLoRA，8 chunks × 512，1 step，train_loss 0.7115
+  - 输出 `checkpoints/stage0/final/`（adapter 16.7MB，仅本地）
 - **Stage 2 SFT 完成（2026-12-03）**
   - 3 epochs × 2271 steps，耗时 4h11m
   - 平均 loss 0.093，末期 loss ~0.015，收敛正常
-  - 输出：`checkpoints/stage2/final/`（adapter_model.safetensors 70.5MB + tokenizer）
-  - 中间检查点：`checkpoint-757`（ep1）、`checkpoint-1514`（ep2 中途）、`checkpoint-2271`（ep3）
+  - 输出：`checkpoints/stage2/final/`（adapter 70.5MB，DVC 管理）
+- **Stage 3 DPO 完成（2026-12-04）**
+  - `src/stage3/generate_pairs.py` 生成 2000 条偏好对（25 类病害；rejected 覆盖漏诊 / 错剂量 / 不安全建议）
+  - 训练：4bit 基座 + 合并 Stage 2 adapter + 追加 DPO LoRA
+  - 1 epoch × 125 steps（batch 2），约 10 分钟
+  - step 100：loss 0.463，rewards/accuracies 0.957
+  - 输出：`checkpoints/stage3/final/`（adapter 8.3MB，DVC 管理）
+- **Stage 4 评估起步（2026-12-04）**
+  - `src/stage4/eval.py`：基座 + SFT + DPO 组合推理，已产出 50 条预测（`eval/reports/`，不入库）
+  - `src/stage4/generate_kb.py`：由病害知识库生成 RAG 文档
 
-### 🔄 当前 — 验证 + Stage 3 前置
-**下一步：Stage 3 DPO**，需要偏好数据（chosen/rejected pairs）
+### 🔄 当前 — Stage 4 RAG + 评估
+- 用 `kb_plant_disease.jsonl` 建向量索引并接入 RAG
+- 补齐评估指标：诊断准确率 / 安全违规率 / 平均延迟
 
 ### ⏳ 待执行
 | 阶段 | 入口 | 说明 |
 |---|---|---|
-| Stage 3 DPO | `run_stage3.py` | 需要标注偏好数据 |
-| Stage 4 RAG | `run_stage4.py` | 需要知识库文本 |
+| Stage 4 RAG | `run_stage4.py` | 知识库已生成，索引与接入待做 |
+| Stage 1 CLIP | `run_stage1.py` | 代码就绪，未跑 |
 | 部署 | `scripts/08_deploy.sh` | vLLM + FastAPI |
 
 ## 环境信息
@@ -92,29 +105,38 @@ loguru:    已安装
 3. **Windows symlink 警告**：HF cache 降级模式，不影响使用
 4. **ModelScope 下载中断**：`model.safetensors.incomplete` 922MB 残留，可忽略
 5. **数据中图像路径**：`sft_train.jsonl` 中的 image 路径相对于 `data/raw/`，纯文本 SFT 不加载图像，Stage 4 RAG 时需要 `data/raw/images/plant_village/` 下能找到文件
+6. **评估 prompt 单一**：`src/stage4/eval.py` 目前用固定症状描述 + temperature=0，50 条预测完全相同；需换成多样化测试集才能算准确率
+7. **Git 不在默认 PATH**：本机 Git 位于 `D:\BaiduNetdiskDownload\软件\git\Git`，已写入用户 PATH；新终端生效
 
 ## 下一步行动
 
 ```
 1. ~~运行 python run_stage2.py 完成 Stage 2 SFT~~ ✅ 已完成 (2026-12-03)
-2. ~~检查 checkpoints/stage2/final/ 是否有 adapter 输出~~ ✅ 已确认
-3. 运行 python run_stage3.py 完成 DPO（需要偏好数据）
-4. 运行 python run_stage4.py 完成 RAG + 评估
-5. 提交 checkpoints 到 DVC
+2. ~~运行 python run_stage3.py 完成 DPO~~ ✅ 已完成 (2026-12-04)
+3. 构建 RAG 索引：kb_plant_disease.jsonl → 向量库，接入 Stage 4
+4. 设计多样化评估集，统计诊断准确率 / 安全违规率 / 平均延迟
+5. checkpoints 与 dpo_pairs.jsonl 已加 DVC 元数据，待配置远端存储后 dvc push
 ```
 
 ## GitHub 状态
 
 ```
 远程:  https://github.com/mumaliu121/AgriVLM.git
-分支:  main (5 commits)
-  13f1a8a  项目骨架
-  99bc3a9  各阶段入口
-  34ee578  DVC 数据管理
-  cf289b7  数据整理 (PlantVillage → SFT/CLIP)
+分支:  main
+  4623c59  feat(stage4)  评估 + RAG 知识库生成
+  0ee7475  feat(stage3)  2000 条 DPO 偏好对 + QLoRA 训练
+  dc71070  feat(stage0)  4bit QLoRA 领域预训练
+  93a4fc7  chore         .gitignore 忽略模型/缓存/中间检查点
+  3ff193d  Stage 2 SFT 完成 + DVC 管理
   56c99ce  .gitignore 清理
-本地未提交:
-  - src/stage2/sft.py 修复 (3 处 bug)
-  - run_stage2.py 改路径
-  - models/ 目录 (不进 Git)
+  cf289b7  数据整理 (PlantVillage → SFT/CLIP)
+  34ee578  DVC 数据管理
+  99bc3a9  各阶段入口
+  13f1a8a  项目骨架
+本地保留（未提交）:
+  - models/ 本地权重（已 ignore）
+  - exp4/、实验四 docx、_exp4* 等无关文件（.git/info/exclude）
+  - requirements-before-fix.txt
 ```
+
+> Git 可执行文件：`D:\BaiduNetdiskDownload\软件\git\Git\cmd\git.exe`，已加入用户 PATH。
