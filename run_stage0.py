@@ -21,11 +21,12 @@ logger = get_logger("stage0.entry")
 def main():
     parser = argparse.ArgumentParser(description="AgriVLM Stage 0: 领域继续预训练")
     parser.add_argument("--data", type=str, default="data/processed/stage0_mixed.jsonl")
-    parser.add_argument("--model", type=str, default="Qwen/Qwen2.5-1.5B")
+    parser.add_argument("--model", type=str, default="models/Qwen2.5-1.5B-Instruct")
     parser.add_argument("--epochs", type=int, default=1)
-    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--grad-accum", type=int, default=8, help="梯度累积步数")
     parser.add_argument("--lr", type=float, default=2.0e-5)
-    parser.add_argument("--seq-len", type=int, default=2048)
+    parser.add_argument("--seq-len", type=int, default=512)
     parser.add_argument("--output", type=str, default="checkpoints/stage0")
     parser.add_argument("--skip-mix", action="store_true", help="跳过数据混合")
     args = parser.parse_args()
@@ -63,6 +64,7 @@ def main():
         epochs=args.epochs,
         output_dir=Path(args.output),
     )
+    config.gradient_accumulation_steps = args.grad_accum
 
     # 3. 训练
     logger.info(f"Step 2: 开始预训练 {config.model_name}...")

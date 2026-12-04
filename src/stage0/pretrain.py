@@ -19,9 +19,10 @@ logger = get_logger("stage0.pretrain")
 @dataclass
 class PretrainConfig:
     """预训练超参数。"""
-    model_name: str = "Qwen/Qwen2.5-1.5B"
-    seq_len: int = 2048
-    batch_size: int = 8
+    model_name: str = "models/Qwen2.5-1.5B-Instruct"
+    seq_len: int = 512
+    batch_size: int = 1
+    gradient_accumulation_steps: int = 8
     learning_rate: float = 2.0e-5
     weight_decay: float = 0.01
     epochs: int = 1
@@ -29,7 +30,7 @@ class PretrainConfig:
     bf16: bool = True
     gradient_checkpointing: bool = True
     output_dir: Path = Path("checkpoints/stage0")
-    log_interval: int = 100
+    log_interval: int = 10
 
 
 def build_dataset(
@@ -84,17 +85,43 @@ def pretrain(config: PretrainConfig, jsonl_path: Path) -> Path:
     使用 transformers Trainer，支持 DeepSpeed 多卡。
     返回最终 checkpoint 路径。
     """
-    import transformers
+    import torch
     from transformers import (
         AutoModelForCausalLM,
         AutoTokenizer,
+        BitsAndBytesConfig,
         TrainingArguments,
         Trainer,
     )
+    from peft import LoraConfig, TaskType, get_peft_model
 
     tokenizer = AutoTokenizer.from_pretrained(config.model_name)
-    model = AutoModelForCausalLM.from_pretrained(config.model_name)
+
+    qconfig = BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=torch.bfloat16,
+        bnb_4bit_use_double_quant=True,
+    )
+
+    model = AutoModelForCausalLM.from_pretrained(
+        config.model_name,
+        quantization_config=qconfig,
+        device_map="auto",
+        torch_dtype=torch.bfloat16,
+    )
     model.config.use_cache = False
+
+    # 加 LoRA，只训练少量参数
+    lora_cfg = LoraConfig(
+        task_type=TaskType.CAUSAL_LM,
+        r=16,
+        lora_alpha=32,
+        lora_dropout=0.05,
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+    )
+    model = get_peft_model(model, lora_cfg)
+    model.print_trainable_parameters()
 
     if config.gradient_checkpointing:
         model.gradient_checkpointing_enable()
@@ -102,18 +129,23 @@ def pretrain(config: PretrainConfig, jsonl_path: Path) -> Path:
     dataset = build_dataset(jsonl_path, tokenizer, config.seq_len)
     train_ds = dataset
 
+    total_steps = (len(train_ds) // config.batch_size) * config.epochs
+    warmup_steps = max(1, int(total_steps * config.warmup_ratio))
+
     training_args = TrainingArguments(
         output_dir=str(config.output_dir),
         num_train_epochs=config.epochs,
         per_device_train_batch_size=config.batch_size,
+        gradient_accumulation_steps=config.gradient_accumulation_steps,
         learning_rate=config.learning_rate,
         weight_decay=config.weight_decay,
-        warmup_ratio=config.warmup_ratio,
+        warmup_steps=warmup_steps,
         bf16=config.bf16,
         logging_steps=config.log_interval,
         save_strategy="epoch",
-        report_to="wandb",
-        dataloader_num_workers=4,
+        report_to="none",
+        dataloader_num_workers=0,
+        optim="paged_adamw_8bit",
     )
 
     trainer = Trainer(
