@@ -3,31 +3,38 @@
 
 用法：
     python run_stage2.py
-    python run_stage2.py --model checkpoints/stage1/clip_aligned --data data/processed/sft_train.jsonl
+    python run_stage2.py --model Qwen/Qwen2.5-1.5B-Instruct --epochs 2
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from src.utils.logging import setup_logger, get_logger
 from src.utils.seed import set_seed
-from src.stage2.sft import SFTConfig, MultimodalSFT
+from src.stage2.sft import SFTConfig, train
 
 logger = get_logger("stage2.entry")
 
 
 def main():
     parser = argparse.ArgumentParser(description="AgriVLM Stage 2: 多模态 SFT")
-    parser.add_argument("--data", type=str, default="data/processed/sft_train.jsonl")
+    parser.add_argument("--data", type=str, default="data/processed/plant_village/sft_train.jsonl")
     parser.add_argument("--image-root", type=str, default="data/raw/images")
-    parser.add_argument("--model", type=str, default="Qwen/Qwen2.5-VL-7B-Instruct")
+    parser.add_argument("--model", type=str, default="models/Qwen2.5-1.5B-Instruct")
     parser.add_argument("--method", type=str, default="qlora", choices=["lora", "qlora"])
-    parser.add_argument("--lora-r", type=int, default=32)
+    parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--lr", type=float, default=1.0e-4)
+    parser.add_argument("--bs", type=int, default=1)
+    parser.add_argument("--ga", type=int, default=8)
+    parser.add_argument("--seq-len", type=int, default=512)
     parser.add_argument("--output", type=str, default="checkpoints/stage2")
     args = parser.parse_args()
+
+    # Windows GPU 碎片优化
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
     setup_logger()
     set_seed(42)
@@ -43,12 +50,15 @@ def main():
         lora_r=args.lora_r,
         epochs=args.epochs,
         learning_rate=args.lr,
+        batch_size=args.bs,
+        gradient_accumulation_steps=args.ga,
+        max_seq_len=args.seq_len,
         output_dir=Path(args.output),
     )
 
-    sft = MultimodalSFT(config)
+    logger.info(f"配置: bs={args.bs}, ga={args.ga}, seq={args.seq_len}, r={args.lora_r}")
     logger.info(f"开始 SFT: {config.model_name} ({config.method})")
-    output = sft.train(data_path, image_root=Path(args.image_root))
+    output = train(config, data_path)
     logger.info(f"Stage 2 完成 → {output}")
 
 

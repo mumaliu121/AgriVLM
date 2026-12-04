@@ -1,0 +1,5 @@
+outs:
+- md5: 9ab16764b5e497b8f6008ccc37cc5f91
+  size: 73911112
+  hash: md5
+  path: adapter_model.safetensors

@@ -6,8 +6,11 @@ data/**/*.jpg
 data/**/*.png
 data/**/*.pdf
 
-# 模型检查点
-checkpoints/
+# 模型检查点 — 权重留在本地，DVC 元数据进 Git
+checkpoints/**/*.safetensors
+checkpoints/**/*.bin
+checkpoints/**/*.pt
+checkpoints/**/*.pth
 hf_cache/
 
 # 日志

@@ -1,7 +1,8 @@
-"""Stage 2: 多模态 SFT（LoRA/QLoRA）
+"""Stage 2: 多模态 SFT（LoRA/QLoRA）— 纯文本版
 
-主实验：Qwen2.5-VL-7B-Instruct
-方法：冻结视觉编码器，训练 Projector + LLM LoRA
+适配当前硬件（RTX 3060 6GB）和已有数据格式（messages）。
+模型：Qwen2.5-1.5B-Instruct，4-bit QLoRA，约 850MB 显存占用。
+任务：给定作物 + 图像描述 → 预测病害类别（文本分类 + 防治建议）
 """
 
 from __future__ import annotations
@@ -11,6 +12,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import torch
+from datasets import Dataset
+from transformers import (
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    BitsAndBytesConfig,
+    TrainingArguments,
+    Trainer,
+)
+
 from src.utils.logging import get_logger
 
 logger = get_logger("stage2.sft")
@@ -18,155 +29,168 @@ logger = get_logger("stage2.sft")
 
 @dataclass
 class SFTConfig:
-    """多模态 SFT 超参数。"""
-    model_name: str = "Qwen/Qwen2.5-VL-7B-Instruct"
-    method: str = "qlora"          # lora | qlora
-    lora_r: int = 32
-    lora_alpha: int = 64
+    """SFT 超参数（适配 6GB 显存 QLoRA）。"""
+    model_name: str = "Qwen/Qwen2.5-1.5B-Instruct"
+    method: str = "qlora"           # lora | qlora
+    lora_r: int = 16
+    lora_alpha: int = 32
     lora_dropout: float = 0.05
-    target_modules: list[str] = field(
-        default_factory=lambda: [
-            "q_proj", "k_proj", "v_proj", "o_proj",
-            "gate_proj", "up_proj", "down_proj",
-        ]
-    )
-    batch_size: int = 4
-    gradient_accumulation_steps: int = 4
+    batch_size: int = 1
+    gradient_accumulation_steps: int = 8
     learning_rate: float = 1.0e-4
     epochs: int = 3
-    quantization_bit: int = 4      # QLoRA
+    quantization_bit: int = 4
     bf16: bool = True
     gradient_checkpointing: bool = True
     warmup_ratio: float = 0.05
-    max_seq_len: int = 4096
-    projector_enabled: bool = True
-    projector_hidden_dim: int = 1024
+    max_seq_len: int = 512
     output_dir: Path = Path("checkpoints/stage2")
-    log_interval: int = 50
+    log_interval: int = 10
+    optim: str = "paged_adamw_8bit"
 
 
-class MultimodalSFT:
-    """多模态 SFT 训练器。"""
+def build_sft_dataset(
+    records_path: Path,
+    tokenizer,
+    max_seq_len: int = 512,
+) -> Dataset:
+    """将 messages JSONL 转换为 HF Dataset。
 
-    def __init__(self, config: SFTConfig):
-        self.config = config
+    每条记录转换为聊天模板形式：
+      User: {crop} 叶片出现异常，可能患有 {disease}。请诊断。
+      Assistant: {assistant_response}
+    """
+    records = []
+    with open(records_path, encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line.strip())
+            if not r.get("messages"):
+                continue
+            messages = r["messages"]
+            # 提取 crop/disease
+            meta = r.get("meta", {})
+            crop = meta.get("crop", "未知作物")
+            disease = meta.get("disease", "未知病害")
 
-    def load_model(self):
-        """加载模型 + 配置 LoRA/QLoRA。"""
-        import torch
-        from peft import LoraConfig, TaskType, get_peft_model
-        from transformers import AutoModelForCausalLM, AutoProcessor
+            # 构建统一 conversation
+            user_texts = []
+            for msg in messages:
+                if isinstance(msg["content"], list):
+                    for item in msg["content"]:
+                        if item["type"] == "text":
+                            user_texts.append(item["text"])
+                else:
+                    user_texts.append(str(msg["content"]))
 
-        load_kwargs = {}
-        if self.config.method == "qlora":
-            from transformers import BitsAndBytesConfig
-            load_kwargs["quantization_config"] = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16,
-            )
+            user_text = "\n".join(user_texts)
+            assistant_text = messages[-1]["content"] if messages else ""
 
-        model = AutoModelForCausalLM.from_pretrained(
-            self.config.model_name,
-            **load_kwargs,
-        )
-        processor = AutoProcessor.from_pretrained(self.config.model_name)
+            # 添加作物+病害上下文提示
+            full_prompt = f"[系统] 你是一名作物病虫害诊断助手。\n[用户] 作物: {crop}，疑似病害: {disease}。\n{user_text}\n[助手] {assistant_text}"
 
-        # LoRA 配置
-        lora_config = LoraConfig(
-            task_type="CAUSAL_LM",
-            r=self.config.lora_r,
-            lora_alpha=self.config.lora_alpha,
-            lora_dropout=self.config.lora_dropout,
-            target_modules=self.config.target_modules,
-        )
-        peft_model = get_peft_model(model, lora_config)
-        peft_model.print_trainable_parameters()
-
-        return peft_model, processor
-
-    def build_training_data(
-        self,
-        jsonl_path: Path,
-        image_root: Path,
-        processor,
-    ):
-        """将 JSONL 数据转为模型可训练的 tensor 格式。"""
-        import torch
-
-        records = []
-        with open(jsonl_path, encoding="utf-8") as f:
-            for line in f:
-                r = json.loads(line)
-                records.append(r)
-
-        # 简化：使用 HF datasets 转换
-        from datasets import Dataset
-        hf_ds = Dataset.from_list(records)
-
-        def process_fn(ex):
-            conversation = ex["conversations"]
-            user_text = conversation[0]["value"]
-            assistant_text = conversation[1]["value"]
-
-            # Qwen2.5-VL 使用 processor 处理图像+文本
-            text = user_text + "\n" + assistant_text
-            imgs = []
-            if ex.get("image"):
-                from PIL import Image
-                imgs = [Image.open(ex["image"]).convert("RGB")]
-
-            inputs = processor(
-                text=text,
-                images=imgs or None,
-                return_tensors="pt",
-                padding="max_length",
-                max_length=self.config.max_seq_len,
+            enc = tokenizer(
+                full_prompt,
                 truncation=True,
+                max_length=max_seq_len,
+                padding=False,
+                return_tensors=None,
             )
-            return {
-                "input_ids": inputs["input_ids"].squeeze(0),
-                "attention_mask": inputs.get("attention_mask", inputs["input_ids"].squeeze(0)).squeeze(0),
-                "pixel_values": inputs.get("pixel_values"),
-                "image_grid_thw": inputs.get("image_grid_thw"),
-            }
+            input_ids = enc["input_ids"]
+            # 找出 [助手] 后第一个 token 的位置作为 labels start
+            chat_start = tokenizer.encode("[助手]", add_special_tokens=False)
+            labels = [-100] * len(input_ids)
+            try:
+                idx = input_ids.index(chat_start[0])
+                labels[idx:] = input_ids[idx:]
+            except ValueError:
+                pass  # 没找到则全部预测
 
-        processed = hf_ds.map(process_fn, batched=False, remove_columns=hf_ds.column_names)
-        logger.info(f"训练数据: {len(processed)} 条")
-        return processed
+            records.append({
+                "input_ids": input_ids,
+                "labels": labels,
+                "attention_mask": enc["attention_mask"],
+            })
 
-    def train(self, data_path: Path, image_root: Path = Path("data/raw/images")):
-        """执行 SFT 训练。"""
-        from transformers import TrainingArguments, Trainer
-        import torch
+    logger.info(f"构建数据集: {len(records)} 条")
+    return Dataset.from_list(records)
 
-        model, processor = self.load_model()
-        dataset = self.build_training_data(data_path, image_root, processor)
 
-        training_args = TrainingArguments(
-            output_dir=str(self.config.output_dir),
-            num_train_epochs=self.config.epochs,
-            per_device_train_batch_size=self.config.batch_size,
-            gradient_accumulation_steps=self.config.gradient_accumulation_steps,
-            learning_rate=self.config.learning_rate,
-            warmup_ratio=self.config.warmup_ratio,
-            bf16=self.config.bf16,
-            gradient_checkpointing=self.config.gradient_checkpointing,
-            logging_steps=self.config.log_interval,
-            save_strategy="epoch",
-            report_to="wandb",
-            dataloader_num_workers=2,
-        )
+def train(config: SFTConfig, records_path: Path) -> Path:
+    """执行 QLoRA SFT 训练。"""
+    logger.info(f"加载模型: {config.model_name}")
 
-        trainer = Trainer(
-            model=model,
-            args=training_args,
-            train_dataset=dataset,
-            processing_class=processor,
-        )
+    # 量化配置
+    qconfig = BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=torch.bfloat16,
+        bnb_4bit_use_double_quant=True,
+    )
 
-        logger.info(f"开始 SFT: {self.config.model_name} ({self.config.method})")
-        trainer.train()
-        trainer.save_model(str(self.config.output_dir / "final"))
-        logger.info(f"SFT 完成 → {self.config.output_dir / 'final'}")
-        return self.config.output_dir / "final"
+    model = AutoModelForCausalLM.from_pretrained(
+        config.model_name,
+        quantization_config=qconfig,
+        device_map="auto",
+        torch_dtype=torch.bfloat16,
+    )
+
+    if config.gradient_checkpointing:
+        model.gradient_checkpointing_enable()
+
+    tokenizer = AutoTokenizer.from_pretrained(config.model_name, trust_remote_code=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    # 添加 LoRA
+    from peft import LoraConfig, TaskType, get_peft_model
+    lora_cfg = LoraConfig(
+        task_type=TaskType.CAUSAL_LM,
+        r=config.lora_r,
+        lora_alpha=config.lora_alpha,
+        lora_dropout=config.lora_dropout,
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+    )
+    model = get_peft_model(model, lora_cfg)
+    model.print_trainable_parameters()
+
+    # 加载数据集（先处理，避免 LoRA 包装后内存翻倍）
+    dataset = build_sft_dataset(records_path, tokenizer, config.max_seq_len)
+    logger.info(f"训练集: {len(dataset)} 条")
+
+    # 计算 warmup steps（基于数据量和 batch）
+    total_steps = (len(dataset) // config.batch_size) * config.epochs
+    warmup_steps = max(1, int(total_steps * config.warmup_ratio))
+
+    training_args = TrainingArguments(
+        output_dir=str(config.output_dir),
+        num_train_epochs=config.epochs,
+        per_device_train_batch_size=config.batch_size,
+        gradient_accumulation_steps=config.gradient_accumulation_steps,
+        learning_rate=config.learning_rate,
+        warmup_steps=warmup_steps,
+        bf16=config.bf16,
+        gradient_checkpointing=config.gradient_checkpointing,
+        logging_steps=config.log_interval,
+        save_strategy="epoch",
+        report_to="none",
+        dataloader_num_workers=0,
+        remove_unused_columns=False,
+        optim=config.optim,
+    )
+
+    trainer = Trainer(
+        model=model,
+        args=training_args,
+        train_dataset=dataset,
+        processing_class=tokenizer,
+    )
+
+    logger.info(f"开始训练: {config.model_name}, {config.epochs} epochs")
+    trainer.train()
+
+    # 保存
+    save_dir = config.output_dir / "final"
+    model.save_pretrained(save_dir)
+    tokenizer.save_pretrained(save_dir)
+    logger.info(f"SFT 完成 → {save_dir}")
+    return save_dir
