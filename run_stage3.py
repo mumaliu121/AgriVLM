@@ -39,6 +39,7 @@ def main():
         from src.stage3.dpo import DPOConfig, DPOTrainer
         config = DPOConfig(
             model_name=args.model,
+            base_model="models/Qwen2.5-1.5B-Instruct",
             beta=args.beta,
             learning_rate=args.lr,
             epochs=args.epochs,
