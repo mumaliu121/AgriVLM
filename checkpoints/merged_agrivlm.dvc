@@ -1,0 +1,6 @@
+outs:
+- md5: 10496de065811ab5381e98cf323acc3e.dir
+  size: 3098894281
+  nfiles: 7
+  hash: md5
+  path: merged_agrivlm

@@ -1,84 +1,57 @@
 """AgriVLM API 路由"""
 
-from fastapi import APIRouter, UploadFile, File, Form
-from pydantic import BaseModel
-from typing import Any
+from __future__ import annotations
 
-from src.stage4.rag import AgriRAG
-from src.stage4.prompt_engine import PromptEngine
-from src.stage4.safety import SafetyChecker
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, File, Form, Request, UploadFile
+
+from deploy.api.schemas import DiagnosisResult
 
 router = APIRouter()
 
-
-class DiagnoseRequest(BaseModel):
-    image: str  # base64 或文件路径
-    description: str = ""
-    crop: str = ""
+FEEDBACK_PATH = Path("data/feedback.jsonl")
 
 
-class QAResponse(BaseModel):
-    diagnosis: str
-    confidence: float
-    evidence: list[str]
-    treatment: list[str]
-    safety: dict[str, Any]
-    follow_up: list[str]
-    risk_level: str
-
-
-@router.post("/diagnose", response_model=QAResponse)
+@router.post("/diagnose", response_model=DiagnosisResult)
 async def diagnose(
+    request: Request,
     image: UploadFile = File(...),
     description: str = Form(""),
     crop: str = Form(""),
-) -> QAResponse:
-    """上传图像 + 文字描述 → 病害/虫害诊断。"""
-    rag = AgriRAG()
-    prompt = PromptEngine()
-    safety = SafetyChecker()
-
-    # 1. 读取图像
+) -> DiagnosisResult:
+    """上传图像 + 文字描述 → 检索知识库 → LLM 诊断 → 安全校验。"""
+    t0 = time.perf_counter()
     img_bytes = await image.read()
+    if not img_bytes:
+        return DiagnosisResult(diagnosis="未收到图像数据", risk_level="high")
 
-    # 2. 检索相关文档
-    context = rag.retrieve(img_bytes, description, crop=crop)
-
-    # 3. Prompt 生成
-    answer = prompt.diagnose(
-        image_bytes=img_bytes,
-        description=description,
-        context=context,
-        crop=crop,
-    )
-
-    # 4. 安全校验
-    validated = safety.check(answer, context)
-
-    return QAResponse(**validated)
+    state = request.app.state
+    context = state.rag.retrieve(img_bytes, description, crop=crop)
+    answer = state.prompt.diagnose(description, context, crop=crop)
+    checked = state.safety.check(answer, context)
+    checked["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    return DiagnosisResult(**checked)
 
 
-@router.post("/qa", response_model=QAResponse)
+@router.post("/qa", response_model=DiagnosisResult)
 async def qa(
+    request: Request,
     description: str = Form(...),
     crop: str = Form(""),
     follow_up: str = Form(""),
-) -> QAResponse:
+) -> DiagnosisResult:
     """纯文本农技问答（可追问）。"""
-    rag = AgriRAG()
-    prompt = PromptEngine()
-    safety = SafetyChecker()
-
-    context = rag.retrieve_text(description, crop=crop)
-    answer = prompt.answer_question(
-        question=description,
-        crop=crop,
-        context=context,
-        follow_up=follow_up,
-    )
-    validated = safety.check(answer, context)
-
-    return QAResponse(**validated)
+    t0 = time.perf_counter()
+    state = request.app.state
+    context = state.rag.retrieve_text(description, crop=crop)
+    answer = state.prompt.answer_question(description, crop=crop, context=context, follow_up=follow_up)
+    checked = state.safety.check(answer, context)
+    checked["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    return DiagnosisResult(**checked)
 
 
 @router.post("/feedback")
@@ -87,5 +60,14 @@ async def feedback(
     rating: int = Form(...),  # 1-5
     comment: str = Form(""),
 ) -> dict:
-    """用户反馈 → 偏好数据积累。"""
+    """用户反馈落盘，供后续构造偏好数据。"""
+    FEEDBACK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "diagnosis_id": diagnosis_id,
+        "rating": rating,
+        "comment": comment,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    with FEEDBACK_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
     return {"status": "received", "diagnosis_id": diagnosis_id}

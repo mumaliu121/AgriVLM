@@ -1,5 +1,5 @@
 # ── 多阶段：训练镜像 + 推理镜像分离
-version: "3.8"
+name: agrivlm
 
 services:
   # ══════════════════════════════════════════
@@ -8,7 +8,6 @@ services:
   data:
     build:
       context: .
-      target: data
       dockerfile: Dockerfile
     container_name: agrivlm-data
     volumes:

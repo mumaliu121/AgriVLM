@@ -49,6 +49,7 @@ RUN pip install --no-cache-dir torch torchvision torchaudio --index-url https://
         "timm>=0.9.0" \
         "open-clip-torch>=2.23.0" \
         "faiss-cpu>=1.7.0" \
+        "sentence-transformers>=3.0.0" \
         "scikit-learn>=1.4.0" \
         "numpy>=1.24.0" \
         "pandas>=2.1.0" \

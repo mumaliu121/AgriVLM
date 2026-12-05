@@ -1,5 +1,7 @@
 /* AgriVLM 前端逻辑 */
-const API_BASE = "http://localhost:8000";
+// 同源部署（FastAPI 静态挂载）时留空；nginx 3000 端口时指向本机 8000
+const API_BASE =
+  window.AGRIVLM_API ?? (location.port === "3000" ? "http://localhost:8000" : "");
 
 // 图片预览
 document.getElementById("image").addEventListener("change", (e) => {
@@ -67,6 +69,13 @@ function showResult(data) {
 
   document.getElementById("risk-text").textContent = data.risk_level || "—";
 
+  const evidence = data.evidence || [];
+  document.getElementById("evidence-row").style.display = evidence.length ? "flex" : "none";
+  document.getElementById("evidence-text").textContent = evidence.join("；");
+
+  document.getElementById("latency-text").textContent =
+    data.latency_ms != null ? `${Math.round(data.latency_ms)} ms` : "—";
+
   const followUp = data.follow_up || [];
   document.getElementById("follow-up-row").style.display =
     followUp.length ? "flex" : "none";
@@ -81,10 +90,14 @@ document.getElementById("qaForm").addEventListener("submit", async (e) => {
   const btn = e.target.querySelector("button");
   btn.disabled = true;
 
-  const resp = await fetch(
-    `${API_BASE}/api/v1/qa?description=${encodeURIComponent(question)}`,
-    { method: "POST" }
-  );
+  const resp = await fetch(`${API_BASE}/api/v1/qa`, {
+    method: "POST",
+    body: (() => {
+      const fd = new FormData();
+      fd.append("description", question);
+      return fd;
+    })(),
+  });
 
   if (!resp.ok) {
     alert("问答失败");
