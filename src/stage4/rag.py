@@ -5,6 +5,9 @@
 2. 文本 query → BGE-M3 embedding → 知识库检索
 3. 知识图谱 → 补充"病害-农药-安全间隔期"关系
 4. Reranker 重排
+
+轻量实现：使用 sentence-transformers (all-MiniLM-L6-v2, 22M 参数) 构建 FAISS 索引，
+在 6GB 显存机器上可跑通。如需更高质量可换 BGE-M3 + FlagEmbedding。
 """
 
 from __future__ import annotations
@@ -24,8 +27,8 @@ class AgriRAG:
 
     def __init__(
         self,
-        embedding_model: str = "BAAI/bge-m3",
-        reranker_model: str = "BAAI/bge-reranker-v2-m3",
+        embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2",
+        reranker_model: str | None = None,
         index_path: Path | None = None,
         top_k_retrieve: int = 10,
         top_k_rerank: int = 5,
@@ -47,13 +50,15 @@ class AgriRAG:
     # ── 延迟加载模型 ──
     def _load_embedding(self):
         if self._encoder is None:
-            from FlagEmbedding import FlagModel
-            self._encoder = FlagModel(self.embedding_model, use_fp16=True)
+            from sentence_transformers import SentenceTransformer
+            self._encoder = SentenceTransformer(self.embedding_model)
             logger.info(f"加载 embedding 模型: {self.embedding_model}")
         return self._encoder
 
     def _load_reranker(self):
         if self._reranker is None:
+            if self.reranker_model is None:
+                return None
             from FlagEmbedding import FlagReranker
             self._reranker = FlagReranker(self.reranker_model)
             logger.info(f"加载 reranker: {self.reranker_model}")
@@ -80,14 +85,24 @@ class AgriRAG:
         all_chunks: list[dict[str, Any]] = []
         for doc in knowledge_docs:
             text = doc.get("text", "")
-            # 简化：按 chunk_size 切分
             chunks = self._chunk_text(text, doc.get("id", "doc"))
             all_chunks.extend(chunks)
 
+        # 去重（同一文本可能来自多个 doc）
+        seen_texts: set[str] = set()
+        dedup_chunks = []
+        for c in all_chunks:
+            key = c["text"][:200]
+            if key in seen_texts:
+                continue
+            seen_texts.add(key)
+            dedup_chunks.append(c)
+        all_chunks = dedup_chunks
+
         # 向量化
         logger.info(f"向量化 {len(all_chunks)} 个 chunk...")
-        embeddings = encoder.encode([c["text"] for c in all_chunks]).astype("float32")
-        embeddings = np.array(embeddings)
+        embeddings = encoder.encode([c["text"] for c in all_chunks], show_progress_bar=False)
+        embeddings = np.array(embeddings, dtype="float32")
         embeddings = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
 
         # 建索引
@@ -96,7 +111,7 @@ class AgriRAG:
         self._index.add(embeddings)
 
         # 保存
-        self.index_path.parent.mkdir(parents=True, exist_ok=True)
+        self.index_path.mkdir(parents=True, exist_ok=True)
         faiss.write_index(self._index, str(self.index_path / "index.faiss"))
         with open(self.index_path / "chunks.json", "w", encoding="utf-8") as f:
             json.dump(all_chunks, f, ensure_ascii=False, indent=2)
@@ -106,7 +121,10 @@ class AgriRAG:
     def _chunk_text(self, text: str, doc_id: str) -> list[dict[str, Any]]:
         """简单文本分块。"""
         chunks = []
-        for i in range(0, len(text), self.chunk_size - self.chunk_overlap):
+        if not text.strip():
+            return chunks
+        step = max(1, self.chunk_size - self.chunk_overlap)
+        for i in range(0, len(text), step):
             chunk = text[i : i + self.chunk_size]
             if not chunk.strip():
                 continue
@@ -117,36 +135,52 @@ class AgriRAG:
             })
         return chunks
 
+    # ── 加载 ──
+    def load(self) -> None:
+        """从磁盘加载已建索引。"""
+        import faiss
+        idx_path = self.index_path / "index.faiss"
+        if not idx_path.exists():
+            logger.warning(f"索引文件不存在: {idx_path}")
+            return
+        self._index = faiss.read_index(str(idx_path))
+        chunks = self._load_chunks()
+        logger.info(f"索引已加载: {chunks} chunks, dim={self._index.d}")
+
     # ── 检索 ──
     def retrieve_text(
         self,
         query: str,
         crop: str = "",
+        top_k: int | None = None,
     ) -> list[dict[str, Any]]:
         """文本检索：query → top-k 相关 chunk。"""
-        encoder = self._load_embedding()
-        query_vec = encoder.encode([query]).astype("float32")
-        query_vec = query_vec / np.linalg.norm(query_vec)
-
         if self._index is None:
-            logger.warning("索引未加载，返回空结果")
+            logger.warning("索引未加载，请先调用 build_index() 或 load()")
             return []
 
-        scores, indices = self._index.search(query_vec, self.top_k_retrieve)
+        encoder = self._load_embedding()
+        q = f"{crop} {query}".strip() if crop else query
+        query_vec = encoder.encode([q], show_progress_bar=False).astype("float32")
+        query_vec = query_vec / np.linalg.norm(query_vec, axis=1, keepdims=True)
+
+        k = top_k or self.top_k_retrieve
+        scores, indices = self._index.search(query_vec, min(k, self._index.ntotal))
+        chunks = self._load_chunks()
+
         results = []
         for score, idx in zip(scores[0], indices[0]):
-            if idx >= 0:
-                results.append({
-                    "chunk_id": int(idx),
-                    "score": float(score),
-                })
+            if idx < 0 or idx >= len(chunks):
+                continue
+            c = chunks[idx]
+            results.append({
+                "chunk_id": int(idx),
+                "doc_id": c.get("doc_id", ""),
+                "score": float(score),
+                "text": c.get("text", ""),
+            })
 
-        # Rerank
-        if results:
-            chunks = self._load_chunks()
-            reranked = self._rerank(query, results, chunks)
-            return reranked[:self.top_k_rerank]
-        return []
+        return results[: (top_k or self.top_k_rerank)]
 
     def retrieve(
         self,
@@ -156,11 +190,9 @@ class AgriRAG:
     ) -> list[dict[str, Any]]:
         """多模态检索：图像 + 描述 → top-k 相关 chunk。"""
         # 1. 文本检索（描述 + 作物名）
-        query = f"{crop} {description}".strip()
-        text_results = self.retrieve_text(query, crop)
+        text_results = self.retrieve_text(description, crop)
 
         # 2. 图像 embedding 检索（需要图像索引）
-        # 简化：先只做文本检索，图像检索作为增强
         img_results = []
         try:
             img_results = self._retrieve_by_image(image_bytes)
@@ -217,8 +249,11 @@ class AgriRAG:
             if cid not in seen:
                 r["weight"] = 1.0
                 merged.append(r)
-            elif cid in seen:
-                merged[cid]["weight"] = max(merged[cid].get("weight", 0), 1.0)
+                seen.add(cid)
+            else:
+                for m in merged:
+                    if m.get("chunk_id") == cid:
+                        m["weight"] = max(m.get("weight", 0), 1.0)
 
         merged.sort(key=lambda x: x.get("weight", 0) * x.get("score", 0), reverse=True)
         return merged
@@ -245,6 +280,9 @@ class AgriRAG:
             return []
 
         reranker = self._load_reranker()
+        if reranker is None:
+            return results
+
         pairs = [[query, d] for d in docs]
         scores = reranker.compute_score(pairs)
 

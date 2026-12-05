@@ -16,6 +16,8 @@ checkpoints/**/*.pt
 checkpoints/**/*.pth
 # 中间检查点只留本地，仓库只保留 final 元数据
 checkpoints/**/checkpoint-*/
+# Stage 4 检索索引（可由 run_stage4.py 重建）
+checkpoints/stage4/
 hf_cache/
 
 # 本地模型权重（约 3GB，不进 Git）
