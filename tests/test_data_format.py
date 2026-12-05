@@ -2,7 +2,7 @@
 
 import pytest
 from pathlib import Path
-from src.data.format import to_sft_hf_format, to_dpo_pairs, to_unified_format
+from src.data.format import to_sft_hf_format, to_dpo_pairs
 
 
 SAMPLE_RECORD = {

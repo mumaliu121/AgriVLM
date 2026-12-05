@@ -40,7 +40,8 @@ def test_citation_accuracy():
         {"evidence": ["bad_format"]},
     ]
     acc = citation_accuracy(predictions)
-    assert acc == pytest.approx(1 / 3)
+    # 3 条引用里 2 条格式合法（doc_xxx#chunk_xxx）
+    assert acc == pytest.approx(2 / 3)
 
 
 def test_safety_violation_rate():
