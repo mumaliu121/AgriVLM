@@ -1,5 +1,5 @@
 outs:
-- md5: 17989e78f051ffc6162a3e3cf2b40453
+- md5: 87efe30e131a6d231260f667bf2d908a
   size: 2114417
   hash: md5
   path: clip_align_final.pt
