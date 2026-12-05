@@ -105,7 +105,7 @@ docker compose up -d api         # 8000
 docker compose up -d frontend    # 3000（nginx 静态页，转发到 8000）
 ```
 
-> 镜像首次构建需要下载 CUDA/PyTorch/vLLM，体积较大；本仓库在 Windows 上只做了 `docker compose config` 校验与本地原生服务实测。
+> 镜像首次构建需要下载 CUDA/PyTorch/vLLM。本机网络无法访问 Docker Hub（`registry-1.docker.io` 超时），因此只做了 `docker compose config` 校验与本地原生服务实测；`.dockerignore` 已排除 data/models/checkpoints。
 
 ## vLLM（可选，Linux/WSL2）
 

@@ -128,7 +128,7 @@ loguru:    已安装
 9. **推理延迟**：3060 6GB + bf16 + 384 tokens，单条约 12–25s；生产需 4bit / vLLM
 10. **安全校验偏保守**：检索上下文未出现的农药一律 `risk_level=high`，误报率高；需完整农药登记库 + 上下文覆盖
 11. **跨作物检索会串味**：文本检索权重 1.0、图像 0.6，用户 crop 填错时文本会压过图像证据（冒烟里 citrus 图配 crop=apple 曾答成苹果黑星病）
-12. **Docker 未实测构建**：`docker compose config` 通过、服务本地实测通过；镜像首次构建需下载 CUDA/torch/vLLM，未在本机执行
+12. **Docker 未实测构建**：本机 `registry-1.docker.io` 不可达，无法拉取 CUDA 基础镜像；`docker compose config` 通过、API 服务已本地原生实测通过；已补 `.dockerignore` 瘦身上下文
 13. **知识库覆盖不足**：KB 仅 15 类 / 730 条，PlantVillage 有 25 类
 14. **faiss 中文路径**：`faiss.write_index(str(path))` 在中文目录会失败，已改用 `serialize_index` 写字节
 

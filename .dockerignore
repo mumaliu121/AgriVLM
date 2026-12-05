@@ -1,0 +1,21 @@
+# 构建上下文瘦身：权重/数据/缓存不进镜像
+.git
+.gitignore
+data/
+models/
+checkpoints/
+dvc-cache/
+.dvc/cache/
+logs/
+eval/reports/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+exp4/
+*.docx
+*.pdf
+requirements-before-fix.txt
+_*.py
+_*.ps1
+_tp_*.ps1
