@@ -1,8 +1,15 @@
-"""本地 transformers 推理后端（6GB 显存可跑 1.5B bf16）
+"""本地 transformers 推理后端（6GB 显存可跑 1.5B bf16 / 4bit）
 
 - 默认加载 ``checkpoints/merged_agrivlm``（SFT+DPO 合并后的完整模型）
 - 若不存在，回退到基座 + Stage 2/3 adapter 运行时合并
 - 提供 ``chat(messages, temperature, max_new_tokens)``，供 PromptEngine 调用
+
+提速与量化：
+- 默认 bf16（与训练一致）。
+- 设环境变量 ``AGRIVLM_QUANT=4bit`` 启用 bitsandbytes 4bit：显存约 2.95GB → 1.1GB（省 63%），
+  但 RTX 3060 上反量化开销大于收益，实测单条延迟反而略慢（19.5s vs 14.9s）——
+  4bit 适合省显存/跑更大模型，单纯提速请用 vLLM。
+- Linux + CUDA 优先用 vLLM（``python deploy/vllm/serve.py``）做连续批处理提速。
 """
 
 from __future__ import annotations
@@ -16,9 +23,27 @@ import torch
 
 MODEL_PATH = Path(os.environ.get("AGRIVLM_MODEL_PATH", "checkpoints/merged_agrivlm"))
 BASE_PATH = Path(os.environ.get("AGRIVLM_BASE_MODEL", "models/Qwen2.5-1.5B-Instruct"))
+QUANT = os.environ.get("AGRIVLM_QUANT", "").lower()  # "4bit" 或 ""
 
 _lock = threading.Lock()
 _llm: "LocalLLM | None" = None
+
+
+def _quant_config():
+    if QUANT != "4bit":
+        return None
+    try:
+        from transformers import BitsAndBytesConfig
+    except ImportError:
+        import sys
+        print("[warn] bitsandbytes 未安装，回退到 bf16", file=sys.stderr)
+        return None
+    return BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=torch.bfloat16,
+        bnb_4bit_use_double_quant=True,
+    )
 
 
 class LocalLLM:
@@ -28,24 +53,27 @@ class LocalLLM:
         self.model_path = model_path
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
+        qcfg = _quant_config()
+        load_kwargs = dict(torch_dtype=dtype, device_map="auto")
+        if qcfg is not None:
+            load_kwargs["quantization_config"] = qcfg
 
         if model_path.exists():
             self.tokenizer = AutoTokenizer.from_pretrained(str(model_path))
-            self.model = AutoModelForCausalLM.from_pretrained(
-                str(model_path), torch_dtype=dtype, device_map="auto"
-            )
+            self.model = AutoModelForCausalLM.from_pretrained(str(model_path), **load_kwargs)
         else:
-            self._load_with_adapters(dtype)
+            self._load_with_adapters(dtype, qcfg)
         self.model.eval()
 
-    def _load_with_adapters(self, dtype) -> None:
+    def _load_with_adapters(self, dtype, qcfg) -> None:
         from peft import PeftModel
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         self.tokenizer = AutoTokenizer.from_pretrained(str(BASE_PATH))
-        model = AutoModelForCausalLM.from_pretrained(
-            str(BASE_PATH), torch_dtype=dtype, device_map="auto"
-        )
+        load_kwargs = dict(torch_dtype=dtype, device_map="auto")
+        if qcfg is not None:
+            load_kwargs["quantization_config"] = qcfg
+        model = AutoModelForCausalLM.from_pretrained(str(BASE_PATH), **load_kwargs)
         for adapter in ("checkpoints/stage2/final", "checkpoints/stage3/final"):
             if Path(adapter).exists():
                 model = PeftModel.from_pretrained(model, adapter)
@@ -80,6 +108,7 @@ class LocalLLM:
             "model_path": str(self.model_path),
             "device": self.device,
             "dtype": str(next(self.model.parameters()).dtype),
+            "quant": "4bit" if QUANT == "4bit" else "none",
         }
 
 

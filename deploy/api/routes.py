@@ -31,7 +31,8 @@ async def diagnose(
 
     state = request.app.state
     context = state.rag.retrieve(img_bytes, description, crop=crop)
-    answer = state.prompt.diagnose(description, context, crop=crop)
+    hint = state.rag.image_hint(img_bytes)
+    answer = state.prompt.diagnose(description, context, crop=crop, image_desc=hint)
     checked = state.safety.check(answer, context)
     checked["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return DiagnosisResult(**checked)
