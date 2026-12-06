@@ -87,18 +87,25 @@
   - B：合并 SFT+DPO → `checkpoints/merged_agrivlm`（2.88GB，DVC）；FastAPI lifespan 单例；前端联调；vLLM 启动器（Windows 回退 transformers）
   - 端到端冒烟通过：`/health`、`/`、`/diagnose`、`/qa` 均 200，柑橘黄龙病样例诊断正确
   - LLM 诊断 0.800（20 条中文 prompt），P95 ≈ 20s
+- **A/B 二次收尾（2026-12-06）**
+  - SFT held-out：`make_sft_split.py` 按 (crop,disease) 切 607 测试 prompt / 5442 训练；`sft.py` + `run_stage2.py --exclude` 已支持排除
+  - 安全三档：`no_pesticide/grounded/ungrounded`；登记库 23 种 + 别名 + KB 词表；泛化短语不再误判 high（低风险 13/20）
+  - 跨作物：文本块 crop 不符降权 0.4，图像证据优先；新增 `image_hint` 把 Stage1 分类转中文提示，相似度≥0.5 时要求诊断一致
+  - KB 扩到 25 类：730 → 1230 条 / 111 chunks（索引已重建）
+  - held-out 评估改为**图像模式**（原纯文本 prompt 无症候，0.2 无效）：20 条 acc 0.70、low 13/high 7
+  - 4bit：显存 2.95GB → 1.1GB（省 63%），但 3060 上更慢（19.5s vs 14.9s），只省显存不提速
 
 ### 🔄 当前 — 可交付 Demo 已完成，进入优化
-- 推理提速：4bit 量化 / vLLM（Linux）
-- 安全校验：接入完整农药登记库，降低误报 high
-- LLM held-out：重训 SFT 时留出独立测试集
+- 严格 held-out：用 `--exclude` 重训 SFT/DPO（约 4h）
+- 推理提速：Linux + vLLM；3060 连续推理会降频（P95 68.6s）
+- 安全长尾：登记库继续补常见商品名（阿米西达等）
 
 ### ⏳ 待执行
 | 阶段 | 入口 | 说明 |
 |---|---|---|
-| 推理加速 | `deploy/vllm/serve.py` | Linux/WSL2 + 4bit，目标 P95 < 5s |
-| 知识库扩充 | `src/stage4/generate_kb.py` | 当前仅 15/25 类 |
-| LLM 独立评估 | `eval_pipeline.py` | 需在留出集上重训 SFT/DPO |
+| SFT/DPO 重训 | `run_stage2.py --exclude data/processed/splits/sft_test_prompts.jsonl` | 让 LLM 指标成为严格 held-out |
+| 推理加速 | `deploy/vllm/serve.py` | Linux/WSL2，目标 P95 < 5s |
+| 知识库均衡 | `src/stage4/generate_pairs.py` | 25 类已覆盖，部分类别模板偏少 |
 
 ## 环境信息
 
@@ -122,14 +129,14 @@ loguru:    已安装
 3. **Windows symlink 警告**：HF cache 降级模式，不影响使用
 4. **ModelScope 下载中断**：`model.safetensors.incomplete` 922MB 残留，可忽略
 5. **数据中图像路径**：`sft_train.jsonl` 中的 image 路径相对于 `data/raw/`，纯文本 SFT 不加载图像，Stage 4 RAG 时需要 `data/raw/images/plant_village/` 下能找到文件
-6. **评估口径**：`eval_diverse.py` 的 0.840 为旧口径；现以 `eval_pipeline.py`（20 条中文 prompt，报告 `eval/reports/stage4_eval.json`）为准，LLM 准确率 0.800
+6. **评估口径**：`eval_diverse.py` 的 0.840 为旧口径；现以 `eval_pipeline.py` 为准（held-out 图像模式，20 条，报告 `eval/reports/stage4_eval.json`），LLM 准确率 **0.700**
 7. **Git 不在默认 PATH**：本机 Git 位于 `D:\BaiduNetdiskDownload\软件\git\Git`，已写入用户 PATH；新终端生效
-8. **LLM 无独立验证集**：Stage 1 已用 held-out（0.9874）；SFT/DPO 仍在全量数据上训练，LLM 指标只能视为“测试 prompt”结果
-9. **推理延迟**：3060 6GB + bf16 + 384 tokens，单条约 12–25s；生产需 4bit / vLLM
-10. **安全校验偏保守**：检索上下文未出现的农药一律 `risk_level=high`，误报率高；需完整农药登记库 + 上下文覆盖
-11. **跨作物检索会串味**：文本检索权重 1.0、图像 0.6，用户 crop 填错时文本会压过图像证据（冒烟里 citrus 图配 crop=apple 曾答成苹果黑星病）
+8. **LLM held-out 仍受泄漏**：切分与 `--exclude` 已就绪，但当前 Stage2/3 checkpoint 仍在全量数据上训练；0.700 要等重训后才严格
+9. **推理延迟**：单条约 12–25s；连续 20 条后段降频，P95 达 68.6s；4bit 省显存不提速（19.5s vs 14.9s）
+10. **安全三档已降误报**：no_pesticide / grounded → low，确无依据 → high；登记库 23 种 + KB 词表，长尾商品名仍会漏
+11. **跨作物串味已缓解**：文本块 crop 不符降权 0.4 + 图像优先 + Stage1 提示；crop 填错时仍可能影响文本证据
 12. **Docker 未实测构建**：本机 `registry-1.docker.io` 不可达，无法拉取 CUDA 基础镜像；`docker compose config` 通过、API 服务已本地原生实测通过；已补 `.dockerignore` 瘦身上下文
-13. **知识库覆盖不足**：KB 仅 15 类 / 730 条，PlantVillage 有 25 类
+13. **知识库覆盖**：已扩到 25 类 / 1230 条 / 111 chunks，但部分类别模板很少，分布不均衡
 14. **faiss 中文路径**：`faiss.write_index(str(path))` 在中文目录会失败，已改用 `serialize_index` 写字节
 
 ## 下一步行动
@@ -140,7 +147,8 @@ loguru:    已安装
 3. ~~构建 RAG 索引 + 多样化评估~~ ✅ 已完成 (2026-12-05)
 4. ~~Stage 1 CLIP 图文对齐~~ ✅ 已完成 (2026-12-05)：held-out Top-1 0.9874
 5. ~~A/B 收尾 + 端到端服务~~ ✅ 已完成 (2026-12-05)：图像→知识 hit@5 1.000，API 冒烟通过
-6. 下一步：4bit/vLLM 提速；扩充知识库到 25 类；SFT 留出独立测试集
+6. ~~安全三档 / 跨作物降权 / KB 25 类 / 4bit / held-out 图像评估~~ ✅ 已完成 (2026-12-06)
+7. 下一步：用 `--exclude` 重训 SFT/DPO（严格 held-out）；Linux + vLLM 提速；补长尾农药商品名
 ```
 
 ## GitHub 状态
@@ -148,6 +156,9 @@ loguru:    已安装
 ```
 远程:  https://github.com/mumaliu121/AgriVLM.git
 分支:  main
+  cbdc17a  feat(deploy)  4bit 后端 + API 图像提示 + 提速冒烟
+  e19341f  feat(stage4)  安全三档 + 跨作物降权 + KB 25 类
+  afd31af  feat(stage2)  SFT held-out 划分 + --exclude
   efd569d  feat(deploy)  合并模型 + FastAPI 服务 + 前端联调
   b8d942e  feat(stage4)  多模态 RAG 闭环 + 中文 BGE + 评估矩阵
   0e48f58  feat(stage1)  分层 held-out + 独立检索评估
