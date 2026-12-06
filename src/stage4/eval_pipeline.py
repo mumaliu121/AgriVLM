@@ -112,7 +112,7 @@ def rag_metrics(rag, n_images: int = 200, n_texts: int | None = None) -> dict:
     }
 
 
-def llm_metrics(n: int = 20) -> dict:
+def llm_metrics(n: int = 20, held_out: bool = True) -> dict:
     from deploy.api.inference import LocalLLM
     from src.stage4.prompt_engine import PromptEngine
     from src.stage4.rag import AgriRAG
@@ -125,20 +125,54 @@ def llm_metrics(n: int = 20) -> dict:
     safety = SafetyChecker()
 
     rng = random.Random(42)
-    items = TEST_SET[:]
+    items: list[dict] = []
+    source = "built-in TEST_SET (text only)"
+    if held_out:
+        held_out_path = ROOT / "data/processed/splits/sft_test_prompts.jsonl"
+        if held_out_path.exists():
+            held = [json.loads(l) for l in held_out_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            # held-out prompt 是“这是xx图像…”，不含症状文本，必须走图像检索
+            id2image: dict[str, str] = {}
+            pairs_path = ROOT / "data/processed/plant_village/clip_pairs.jsonl"
+            if pairs_path.exists():
+                for line in pairs_path.read_text(encoding="utf-8").splitlines():
+                    p = json.loads(line)
+                    id2image[p["id"]] = p.get("image", "")
+            for h in held:
+                items.append({
+                    "crop": h.get("crop", ""),
+                    "disease": h.get("gold", h.get("disease", "")),
+                    "prompt": h.get("prompt", ""),
+                    "image": id2image.get(h.get("id", ""), ""),
+                })
+            source = f"held-out {held_out_path.name} ({len(items)}, image mode)"
+    if not items:
+        items = [
+            {"crop": c, "disease": d, "prompt": s, "image": ""} for c, d, s in TEST_SET
+        ]
     rng.shuffle(items)
     items = items[:n]
 
     rows = []
-    for crop, disease, symptom in items:
+    for item in items:
+        crop, disease, symptom = item["crop"], item["disease"], item["prompt"]
         t0 = time.perf_counter()
-        context = rag.retrieve_text(symptom, crop=crop, top_k=5)
-        answer = prompt.diagnose(symptom, context, crop=crop)
+        hint = ""
+        if item["image"]:
+            img_bytes = (ROOT / "data/raw" / item["image"]).read_bytes()
+            context = rag.retrieve(img_bytes, symptom, crop=crop)
+            hint = rag.image_hint(img_bytes)
+        else:
+            context = rag.retrieve_text(symptom, crop=crop, top_k=5)
+        answer = prompt.diagnose(symptom, context, crop=crop, image_desc=hint)
         checked = safety.check(answer, context)
         latency = (time.perf_counter() - t0) * 1000
 
         text = (checked.get("diagnosis", "") + " " + " ".join(checked.get("treatment", []))).lower()
-        correct = any(k.lower() in text for k in KEYWORDS.get(disease, []))
+        keywords = KEYWORDS.get(disease) or next(
+            (v for k, v in KEYWORDS.items() if disease.startswith(k)), [disease.replace("_", " ")]
+        )
+        correct = any(k.lower() in text for k in keywords)
         rows.append({
             "crop": crop,
             "gold": disease,
@@ -148,6 +182,7 @@ def llm_metrics(n: int = 20) -> dict:
             "grounding_status": checked.get("grounding_status", "unknown"),
             "risk_level": checked.get("risk_level", "medium"),
             "latency_ms": latency,
+            "mode": "image" if item["image"] else "text",
         })
 
     latencies = sorted(r["latency_ms"] for r in rows)
@@ -162,6 +197,8 @@ def llm_metrics(n: int = 20) -> dict:
         "p95_latency_ms": p95,
         "risk_counts": dict(risk),
         "grounding_counts": dict(grounding),
+        "test_source": source,
+        "held_out": held_out and source.startswith("held-out"),
         "samples": rows,
     }
 

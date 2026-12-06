@@ -67,6 +67,11 @@ class PromptEngine:
             f"用户描述: {user_desc or '（无）'}\n"
             f"\n检索结果:\n{self._format_context(context)}\n"
         )
+        if image_desc:
+            user_content += (
+                "\n注意：上面的“图像描述”是 Stage 1 图像分类器的输出。"
+                "若其相似度 ≥ 0.5，诊断必须采用该候选病害，不得改成其他病害。\n"
+            )
         if self.chain_of_thought:
             user_content += f"\n{cot}\n"
 
@@ -99,12 +104,13 @@ class PromptEngine:
         description: str,
         context: list[dict[str, Any]],
         crop: str = "",
+        image_desc: str = "",
     ) -> dict[str, Any]:
         if not self._has_backend():
             logger.warning("未配置生成后端，返回默认结果")
             return self._default_response()
 
-        messages = self.build_diagnosis_prompt(description, crop, context)
+        messages = self.build_diagnosis_prompt(description, crop, context, image_desc)
         answer = self._generate(messages, temperature=0.2)
         parsed = self._parse_json(answer) or self._fallback_from_text(answer)
         parsed["evidence"] = self._evidence(context)

@@ -299,7 +299,7 @@ class AgriRAG:
         except Exception as e:  # 图像索引缺失/损坏时退化为纯文本检索
             logger.warning(f"图像检索跳过: {e}")
 
-        merged = self._merge_results(text_results, img_results)
+        merged = self._merge_results(text_results, img_results, crop=crop)
         return merged[: self.top_k_rerank]
 
     def _retrieve_by_image(self, image_bytes: bytes, top_k: int = 10) -> list[dict[str, Any]]:
@@ -343,28 +343,73 @@ class AgriRAG:
                     "text": c.get("text", ""),
                     "source": "image",
                     "class": cls["text"],
+                    "crop": cls.get("crop", ""),
+                    "disease": cls.get("disease", ""),
                 })
             if len(results) >= top_k:
                 break
         return results[:top_k]
 
+    def image_hint(self, image_bytes: bytes, top_k: int = 1) -> str:
+        """Stage 1 图像分类结果 → 给 LLM 的中文提示。"""
+        try:
+            results = self._retrieve_by_image(image_bytes, top_k=top_k)
+        except Exception:
+            return ""
+        if not results:
+            return ""
+
+        top = results[0]
+        cls_text = str(top.get("class", ""))
+        disease = str(top.get("disease", ""))
+        cn = ""
+        try:
+            from src.stage3.generate_pairs import DISEASE_KB
+
+            cn = DISEASE_KB.get(disease, {}).get("name_cn", "")
+        except Exception:
+            pass
+        label = f"{cn}（{cls_text}）" if cn else cls_text
+        return (
+            f"Stage 1 图像分类候选：{label}，相似度 {float(top.get('score', 0.0)):.2f}。"
+            "请优先采用该诊断。"
+        )
+
     def _merge_results(
         self,
         text_results: list[dict[str, Any]],
         img_results: list[dict[str, Any]],
+        crop: str = "",
     ) -> list[dict[str, Any]]:
-        """合并文本/图像检索结果：同一 chunk 取最高分并叠加来源权重。"""
+        """合并文本/图像检索结果。
+
+        图像是更强证据：当 crop 已知时，与 crop 不符的文本块会被降权，
+        避免“跨作物串味”——用户 crop 填错/不一致时文本证据不再压过图像证据。
+        """
         merged: dict[int, dict[str, Any]] = {}
+        crop = (crop or "").strip().lower()
+
+        # 图像命中的 crop（来自 Stage 1 分类块的 crop 字段）
+        img_crops: set[str] = set()
+        for r in img_results:
+            c = str(r.get("crop", "")).strip().lower()
+            if c:
+                img_crops.add(c)
 
         for r in text_results:
             cid = r["chunk_id"]
             r["weight"] = 1.0
+            # 有 crop 信息且该块 crop 与请求 crop / 图像 crop 都不符 → 跨作物串味，降权
+            if crop:
+                t_crop = str(r.get("crop", "")).strip().lower()
+                if t_crop and t_crop != crop and t_crop not in img_crops:
+                    r["weight"] = 0.4
             merged[cid] = r
 
         for r in img_results:
             cid = r["chunk_id"]
             if cid in merged:
-                merged[cid]["weight"] = 1.5  # 双路命中加权
+                merged[cid]["weight"] = 1.5  # 双路命中加权（图像优先）
                 merged[cid]["source"] = "text+image"
                 merged[cid]["score"] = max(merged[cid]["score"], r["score"])
             else:
