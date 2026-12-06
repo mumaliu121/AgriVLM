@@ -31,6 +31,8 @@ def main():
     parser.add_argument("--ga", type=int, default=8)
     parser.add_argument("--seq-len", type=int, default=512)
     parser.add_argument("--output", type=str, default="checkpoints/stage2")
+    parser.add_argument("--exclude", type=str, default="",
+                        help="held-out 测试 prompt 集 (sft_test_prompts.jsonl)；训练时剔除其中 id")
     args = parser.parse_args()
 
     # Windows GPU 碎片优化
@@ -56,9 +58,15 @@ def main():
         output_dir=Path(args.output),
     )
 
-    logger.info(f"配置: bs={args.bs}, ga={args.ga}, seq={args.seq_len}, r={args.lora_r}")
+    exclude_path = Path(args.exclude) if args.exclude else None
+    if exclude_path and not exclude_path.exists():
+        logger.warning(f"exclude 文件不存在: {exclude_path}（将使用全量数据）")
+        exclude_path = None
+
+    logger.info(f"配置: bs={args.bs}, ga={args.ga}, seq={args.seq_len}, r={args.lora_r}"
+                + (f", exclude={args.exclude}" if exclude_path else ""))
     logger.info(f"开始 SFT: {config.model_name} ({config.method})")
-    output = train(config, data_path)
+    output = train(config, data_path, exclude_path)
     logger.info(f"Stage 2 完成 → {output}")
 
 

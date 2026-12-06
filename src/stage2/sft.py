@@ -53,18 +53,35 @@ def build_sft_dataset(
     records_path: Path,
     tokenizer,
     max_seq_len: int = 512,
+    exclude_ids_path: Path | None = None,
 ) -> Dataset:
     """将 messages JSONL 转换为 HF Dataset。
 
     每条记录转换为聊天模板形式：
       User: {crop} 叶片出现异常，可能患有 {disease}。请诊断。
       Assistant: {assistant_response}
+
+    exclude_ids_path: 可选 held-out 测试 prompt 集（sft_test_prompts.jsonl），
+    其中的 id 会被剔除，保证训练/评估不重叠。
     """
+    # 载入 held-out id 集合
+    exclude_ids: set[str] = set()
+    if exclude_ids_path and Path(exclude_ids_path).exists():
+        for line in Path(exclude_ids_path).read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rid = json.loads(line).get("id", "")
+            if rid:
+                exclude_ids.add(rid)
+        logger.info(f"剔除 held-out 测试 id {len(exclude_ids)} 个")
+
     records = []
     with open(records_path, encoding="utf-8") as f:
         for line in f:
             r = json.loads(line.strip())
             if not r.get("messages"):
+                continue
+            if r.get("id") in exclude_ids:
                 continue
             messages = r["messages"]
             # 提取 crop/disease
@@ -115,7 +132,7 @@ def build_sft_dataset(
     return Dataset.from_list(records)
 
 
-def train(config: SFTConfig, records_path: Path) -> Path:
+def train(config: SFTConfig, records_path: Path, exclude_ids_path: Path | None = None) -> Path:
     """执行 QLoRA SFT 训练。"""
     logger.info(f"加载模型: {config.model_name}")
 
@@ -154,7 +171,7 @@ def train(config: SFTConfig, records_path: Path) -> Path:
     model.print_trainable_parameters()
 
     # 加载数据集（先处理，避免 LoRA 包装后内存翻倍）
-    dataset = build_sft_dataset(records_path, tokenizer, config.max_seq_len)
+    dataset = build_sft_dataset(records_path, tokenizer, config.max_seq_len, exclude_ids_path)
     logger.info(f"训练集: {len(dataset)} 条")
 
     # 计算 warmup steps（基于数据量和 batch）
