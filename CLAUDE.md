@@ -94,6 +94,12 @@
   - KB 扩到 25 类：730 → 1230 条 / 111 chunks（索引已重建）
   - held-out 评估改为**图像模式**（原纯文本 prompt 无症候，0.2 无效）：20 条 acc 0.70、low 13/high 7
   - 4bit：显存 2.95GB → 1.1GB（省 63%），但 3060 上更慢（19.5s vs 14.9s），只省显存不提速
+- **Docker 容器集合重建（2026-12-06）**
+  - 本机 Docker Hub 不可达，改用本地基础镜像 `python:3.11-slim` / `redis:7.2`，不拉取
+  - `agrivlm/api:0.3`：torch 2.6 cu124 + transformers 5.17（固定，避免 JIT kernel）；容器内 `torch.cuda.is_available()=True`
+  - compose：api(8000) + frontend(3000) + redis(6379)；`/health`、`/diagnose`、`/qa` 冒烟通过
+  - `agrivlm/vllm:0.3`：vLLM 0.8.5 + transformers 4.51.3，6GB 参数 `max-model-len 512 / 0.92 / enforce-eager`，实测 100 tokens ≈ 2s
+  - 修复：transformers 5.x 的 `extra_special_tokens` list 与 `chat_template.jinja` 已由 merge 脚本转换为 vLLM 可读格式
 
 ### 🔄 当前 — 可交付 Demo 已完成，进入优化
 - 严格 held-out：用 `--exclude` 重训 SFT/DPO（约 4h）
@@ -131,11 +137,11 @@ loguru:    已安装
 5. **数据中图像路径**：`sft_train.jsonl` 中的 image 路径相对于 `data/raw/`，纯文本 SFT 不加载图像，Stage 4 RAG 时需要 `data/raw/images/plant_village/` 下能找到文件
 6. **评估口径**：`eval_diverse.py` 的 0.840 为旧口径；现以 `eval_pipeline.py` 为准（held-out 图像模式，20 条，报告 `eval/reports/stage4_eval.json`），LLM 准确率 **0.700**
 7. **Git 不在默认 PATH**：本机 Git 位于 `D:\BaiduNetdiskDownload\软件\git\Git`，已写入用户 PATH；新终端生效
-8. **LLM held-out 仍受泄漏**：切分与 `--exclude` 已就绪，但当前 Stage2/3 checkpoint 仍在全量数据上训练；0.700 要等重训后才严格
+8. **LLM held-out 重训中**：`--exclude` 训练已于 2026-12-06 启动（5442 条，约 7h）；完成后需用新 adapter 重新合并与评估，0.700 才更新为严格 held-out
 9. **推理延迟**：单条约 12–25s；连续 20 条后段降频，P95 达 68.6s；4bit 省显存不提速（19.5s vs 14.9s）
 10. **安全三档已降误报**：no_pesticide / grounded → low，确无依据 → high；登记库 23 种 + KB 词表，长尾商品名仍会漏
 11. **跨作物串味已缓解**：文本块 crop 不符降权 0.4 + 图像优先 + Stage1 提示；crop 填错时仍可能影响文本证据
-12. **Docker 未实测构建**：本机 `registry-1.docker.io` 不可达，无法拉取 CUDA 基础镜像；`docker compose config` 通过、API 服务已本地原生实测通过；已补 `.dockerignore` 瘦身上下文
+12. **Docker 已可用（避开 Hub）**：基于本地 `python:3.11-slim` / `redis:7.2` 构建 `agrivlm/api:0.3` 与 `agrivlm/vllm:0.3`，容器内 GPU、API 冒烟、vLLM 生成均实测通过；Hub 仍不可达，新基础镜像需离线导入
 13. **知识库覆盖**：已扩到 25 类 / 1230 条 / 111 chunks，但部分类别模板很少，分布不均衡
 14. **faiss 中文路径**：`faiss.write_index(str(path))` 在中文目录会失败，已改用 `serialize_index` 写字节
 
@@ -157,6 +163,7 @@ loguru:    已安装
 远程:  https://github.com/mumaliu121/AgriVLM.git
 分支:  main
   cbdc17a  feat(deploy)  4bit 后端 + API 图像提示 + 提速冒烟
+  44cabbe  feat(docker)  容器集合重建 + 可选 vLLM 服务
   e19341f  feat(stage4)  安全三档 + 跨作物降权 + KB 25 类
   afd31af  feat(stage2)  SFT held-out 划分 + --exclude
   efd569d  feat(deploy)  合并模型 + FastAPI 服务 + 前端联调
