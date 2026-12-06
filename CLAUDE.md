@@ -94,6 +94,11 @@
   - KB 扩到 25 类：730 → 1230 条 / 111 chunks（索引已重建）
   - held-out 评估改为**图像模式**（原纯文本 prompt 无症候，0.2 无效）：20 条 acc 0.70、low 13/high 7
   - 4bit：显存 2.95GB → 1.1GB（省 63%），但 3060 上更慢（19.5s vs 14.9s），只省显存不提速
+- **严格 held-out SFT 重训完成（2026-12-06）**
+  - `--exclude` 剔除 607 条测试 prompt，5,442 条训练；3 epochs × 2,043 步，6h10m，final loss 0.0153
+  - 数据管线优化：定长预 padding + 4 workers + tokenize 缓存，12.8 → 约 10.3 s/step（512 padding 仍偏大，数据 max 238）
+  - 产物：`checkpoints/stage2_exclude/final`（DVC）、`checkpoints/merged_agrivlm_heldout`（2.88GB，DVC）
+  - held-out 图像模式 20 条：**acc 0.750**（旧 0.700），P95 23.9s，risk low 10 / high 10
 - **Docker 容器集合重建（2026-12-06）**
   - 本机 Docker Hub 不可达，改用本地基础镜像 `python:3.11-slim` / `redis:7.2`，不拉取
   - `agrivlm/api:0.3`：torch 2.6 cu124 + transformers 5.17（固定，避免 JIT kernel）；容器内 `torch.cuda.is_available()=True`
@@ -102,14 +107,14 @@
   - 修复：transformers 5.x 的 `extra_special_tokens` list 与 `chat_template.jinja` 已由 merge 脚本转换为 vLLM 可读格式
 
 ### 🔄 当前 — 可交付 Demo 已完成，进入优化
-- 严格 held-out：用 `--exclude` 重训 SFT/DPO（约 4h）
-- 推理提速：Linux + vLLM；3060 连续推理会降频（P95 68.6s）
+- 严格 held-out SFT 已完成（0.750）；DPO 仍待基于新 SFT 重训
+- 推理提速：Docker vLLM 已达 ~2s/100 tokens；原生 transformers 仍 12–25s
 - 安全长尾：登记库继续补常见商品名（阿米西达等）
 
 ### ⏳ 待执行
 | 阶段 | 入口 | 说明 |
 |---|---|---|
-| SFT/DPO 重训 | `run_stage2.py --exclude data/processed/splits/sft_test_prompts.jsonl` | 让 LLM 指标成为严格 held-out |
+| DPO 重训 | `run_stage3.py` | 基于新 SFT 重新生成偏好对/训练，消除次要泄漏 |
 | 推理加速 | `deploy/vllm/serve.py` | Linux/WSL2，目标 P95 < 5s |
 | 知识库均衡 | `src/stage4/generate_pairs.py` | 25 类已覆盖，部分类别模板偏少 |
 
@@ -135,10 +140,10 @@ loguru:    已安装
 3. **Windows symlink 警告**：HF cache 降级模式，不影响使用
 4. **ModelScope 下载中断**：`model.safetensors.incomplete` 922MB 残留，可忽略
 5. **数据中图像路径**：`sft_train.jsonl` 中的 image 路径相对于 `data/raw/`，纯文本 SFT 不加载图像，Stage 4 RAG 时需要 `data/raw/images/plant_village/` 下能找到文件
-6. **评估口径**：`eval_diverse.py` 的 0.840 为旧口径；现以 `eval_pipeline.py` 为准（held-out 图像模式，20 条，报告 `eval/reports/stage4_eval.json`），LLM 准确率 **0.700**
+6. **评估口径**：以 `eval_pipeline.py` 为准（held-out 图像模式，20 条，报告 `eval/reports/stage4_eval_heldout.json`），严格 held-out 准确率 **0.750**
 7. **Git 不在默认 PATH**：本机 Git 位于 `D:\BaiduNetdiskDownload\软件\git\Git`，已写入用户 PATH；新终端生效
-8. **LLM held-out 重训中**：`--exclude` 训练已于 2026-12-06 启动（5442 条，约 7h）；完成后需用新 adapter 重新合并与评估，0.700 才更新为严格 held-out
-9. **推理延迟**：单条约 12–25s；连续 20 条后段降频，P95 达 68.6s；4bit 省显存不提速（19.5s vs 14.9s）
+8. **LLM held-out 已严格**：SFT 已用 `--exclude` 剔除 607 条重训，0.750 为严格 held-out；DPO 仍复用旧 SFT 输出的合成偏好对，属次要泄漏
+9. **推理延迟**：单条约 12–25s；held-out 20 条 P95 23.9s；连续长跑会降频到 ~69s；4bit 省显存不提速（19.5s vs 14.9s）
 10. **安全三档已降误报**：no_pesticide / grounded → low，确无依据 → high；登记库 23 种 + KB 词表，长尾商品名仍会漏
 11. **跨作物串味已缓解**：文本块 crop 不符降权 0.4 + 图像优先 + Stage1 提示；crop 填错时仍可能影响文本证据
 12. **Docker 已可用（避开 Hub）**：基于本地 `python:3.11-slim` / `redis:7.2` 构建 `agrivlm/api:0.3` 与 `agrivlm/vllm:0.3`，容器内 GPU、API 冒烟、vLLM 生成均实测通过；Hub 仍不可达，新基础镜像需离线导入
@@ -154,7 +159,7 @@ loguru:    已安装
 4. ~~Stage 1 CLIP 图文对齐~~ ✅ 已完成 (2026-12-05)：held-out Top-1 0.9874
 5. ~~A/B 收尾 + 端到端服务~~ ✅ 已完成 (2026-12-05)：图像→知识 hit@5 1.000，API 冒烟通过
 6. ~~安全三档 / 跨作物降权 / KB 25 类 / 4bit / held-out 图像评估~~ ✅ 已完成 (2026-12-06)
-7. 下一步：用 `--exclude` 重训 SFT/DPO（严格 held-out）；Linux + vLLM 提速；补长尾农药商品名
+7. 下一步：基于新 SFT 重训 DPO；Linux + vLLM 实测提速；补长尾农药商品名
 ```
 
 ## GitHub 状态
@@ -162,6 +167,8 @@ loguru:    已安装
 ```
 远程:  https://github.com/mumaliu121/AgriVLM.git
 分支:  main
+  36d1835  chore(deploy)   容器切到严格 held-out 合并模型
+  7e3b3b6  chore(dvc)     严格 held-out SFT adapter 与合并模型
   cbdc17a  feat(deploy)  4bit 后端 + API 图像提示 + 提速冒烟
   44cabbe  feat(docker)  容器集合重建 + 可选 vLLM 服务
   e19341f  feat(stage4)  安全三档 + 跨作物降权 + KB 25 类
