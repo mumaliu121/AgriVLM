@@ -1,0 +1,21 @@
+# AgriVLM vLLM 镜像（可选 profile；Linux + CUDA）
+# 基于已构建的 API 镜像，只追加 vLLM；模型通过 volume 挂载
+FROM agrivlm/api:0.3
+
+ENV VLLM_WORKER_MULTIPROC_METHOD=spawn
+
+# 固定到与 torch 2.6 / cu124 匹配的版本（0.34 会拉 torch 2.14 + CUDA 13，体积过大）
+RUN pip install --no-cache-dir "vllm==0.8.5"
+
+# vLLM 0.8.5 不兼容 transformers 5.x（all_special_tokens_extended 已移除）
+RUN pip install --no-cache-dir "transformers==4.51.3"
+
+EXPOSE 8000
+
+CMD ["python", "-m", "vllm.entrypoints.openai.api_server", \
+     "--model", "/models/merged_agrivlm", \
+     "--served-model-name", "agrivlm", \
+     "--host", "0.0.0.0", "--port", "8000", \
+     "--max-model-len", "1024", \
+     "--gpu-memory-utilization", "0.85", \
+     "--enforce-eager", "--dtype", "bfloat16"]

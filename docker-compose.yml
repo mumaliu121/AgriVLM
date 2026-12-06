@@ -1,208 +1,80 @@
-# ── 多阶段：训练镜像 + 推理镜像分离
+# AgriVLM 瀹瑰櫒闆嗗悎锛歛pi + frontend + redis锛堝彲閫?vllm profile锛?# 鍩虹闀滃儚鍏ㄩ儴浣跨敤鏈湴宸叉湁闀滃儚锛岄伩鍏嶄粠 Docker Hub 鎷夊彇锛?#   python:3.11-slim锛坅pi 鏋勫缓鍩虹 / frontend 闈欐€佹湇鍔★級
+#   redis:7.2
 name: agrivlm
 
 services:
-  # ══════════════════════════════════════════
-  # 阶段 1：数据工程（CPU 即可）
-  # ══════════════════════════════════════════
-  data:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: agrivlm-data
-    volumes:
-      - ./data:/workspace/data
-      - ./config:/workspace/config
-    command: ["data"]
-    # 跑完即退，checkpoint 已落盘
-
-  # ══════════════════════════════════════════
-  # 阶段 0：领域预训练（GPU）
-  # ══════════════════════════════════════════
-  stage0:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: agrivlm-stage0
-    runtime: nvidia
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    volumes:
-      - ./data:/workspace/data
-      - ./checkpoints:/workspace/checkpoints
-      - ./hf_cache:/workspace/hf_cache
-      - ./logs:/workspace/logs
-    environment:
-      - CUDA_VISIBLE_DEVICES=0
-      - WANDB_API_KEY=${WANDB_API_KEY}
-    command: ["stage0"]
-    stop_grace_period: 5m
-
-  # ══════════════════════════════════════════
-  # 阶段 1：CLIP 对齐（GPU）
-  # ══════════════════════════════════════════
-  stage1:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: agrivlm-stage1
-    runtime: nvidia
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    volumes:
-      - ./data:/workspace/data
-      - ./checkpoints:/workspace/checkpoints
-      - ./hf_cache:/workspace/hf_cache
-      - ./logs:/workspace/logs
-    environment:
-      - CUDA_VISIBLE_DEVICES=0
-      - WANDB_API_KEY=${WANDB_API_KEY}
-    command: ["stage1"]
-    stop_grace_period: 5m
-
-  # ══════════════════════════════════════════
-  # 阶段 2：多模态 SFT（GPU，4-bit QLoRA）
-  # ══════════════════════════════════════════
-  stage2:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: agrivlm-stage2
-    runtime: nvidia
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    volumes:
-      - ./data:/workspace/data
-      - ./checkpoints:/workspace/checkpoints
-      - ./hf_cache:/workspace/hf_cache
-      - ./logs:/workspace/logs
-    environment:
-      - CUDA_VISIBLE_DEVICES=0
-      - WANDB_API_KEY=${WANDB_API_KEY}
-    command: ["stage2"]
-    stop_grace_period: 10m
-
-  # ══════════════════════════════════════════
-  # 阶段 3：DPO/ORPO（GPU）
-  # ══════════════════════════════════════════
-  stage3:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: agrivlm-stage3
-    runtime: nvidia
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    volumes:
-      - ./data:/workspace/data
-      - ./checkpoints:/workspace/checkpoints
-      - ./hf_cache:/workspace/hf_cache
-      - ./logs:/workspace/logs
-    environment:
-      - CUDA_VISIBLE_DEVICES=0
-      - WANDB_API_KEY=${WANDB_API_KEY}
-    command: ["stage3"]
-    stop_grace_period: 5m
-
-  # ══════════════════════════════════════════
-  # 阶段 4：RAG + 评估（GPU + CPU）
-  # ══════════════════════════════════════════
-  stage4:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: agrivlm-stage4
-    runtime: nvidia
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-    volumes:
-      - ./data:/workspace/data
-      - ./checkpoints:/workspace/checkpoints
-      - ./eval:/workspace/eval
-      - ./hf_cache:/workspace/hf_cache
-      - ./logs:/workspace/logs
-    environment:
-      - CUDA_VISIBLE_DEVICES=0
-      - WANDB_API_KEY=${WANDB_API_KEY}
-    command: ["stage4"]
-    stop_grace_period: 5m
-
-  # ══════════════════════════════════════════
-  # 推理服务（vLLM + FastAPI，常驻）
-  # ══════════════════════════════════════════
   api:
     build:
       context: .
       dockerfile: Dockerfile
+    image: agrivlm/api:0.3
     container_name: agrivlm-api
-    runtime: nvidia
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
     ports:
       - "8000:8000"
+    gpus: all
     volumes:
-      - ./checkpoints:/workspace/checkpoints
-      - ./hf_cache:/workspace/hf_cache
-      - ./logs:/workspace/logs
+      - ./checkpoints:/workspace/checkpoints:ro
       - ./data:/workspace/data
+      - ./logs:/workspace/logs
+      - ${USERPROFILE}/.cache/huggingface:/workspace/hf_cache
     environment:
-      - CUDA_VISIBLE_DEVICES=0
+      - AGRIVLM_MODEL_PATH=/workspace/checkpoints/merged_agrivlm
+      - HF_HOME=/workspace/hf_cache
+      - HF_ENDPOINT=https://hf-mirror.com
       - REDIS_URL=redis://redis:6379/0
     depends_on:
       - redis
-    command: ["serve"]
     restart: unless-stopped
 
-  # ══════════════════════════════════════════
-  # 缓存
-  # ══════════════════════════════════════════
+  frontend:
+    image: python:3.11-slim
+    container_name: agrivlm-frontend
+    command: ["python", "-m", "http.server", "80", "--directory", "/web"]
+    ports:
+      - "3000:80"
+    volumes:
+      - ./deploy/frontend:/web:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+
   redis:
-    image: redis:7-alpine
+    image: redis:7.2
     container_name: agrivlm-redis
     ports:
       - "6379:6379"
     restart: unless-stopped
 
-  # ══════════════════════════════════════════
-  # 前端 Demo
-  # ══════════════════════════════════════════
-  frontend:
-    image: nginx:alpine
-    container_name: agrivlm-frontend
+  # 鍙€夛細Linux 瀹瑰櫒鍐呯殑 vLLM OpenAI 鍏煎鏈嶅姟
+  # docker compose --profile vllm build vllm
+  # docker compose --profile vllm up -d vllm
+  vllm:
+    profiles: ["vllm"]
+    build:
+      context: .
+      dockerfile: Dockerfile.vllm
+    image: agrivlm/vllm:0.3
+    container_name: agrivlm-vllm
     ports:
-      - "3000:80"
+      - "8001:8000"
+    gpus: all
     volumes:
-      - ./deploy/frontend:/usr/share/nginx/html:ro
+      - ./checkpoints:/models:ro
+    # 6GB 显存：限制上下文/批大小，提高显存占比给 KV cache
+    command:
+      - python
+      - -m
+      - vllm.entrypoints.openai.api_server
+      - --model=/models/merged_agrivlm
+      - --served-model-name=agrivlm
+      - --chat-template=/models/merged_agrivlm/chat_template.jinja
+      - --host=0.0.0.0
+      - --port=8000
+      - --max-model-len=512
+      - --max-num-seqs=2
+      - --max-num-batched-tokens=1024
+      - --gpu-memory-utilization=0.92
+      - --enforce-eager
+      - --dtype=bfloat16
     restart: unless-stopped
-    depends_on:
-      - api
+

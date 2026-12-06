@@ -97,24 +97,48 @@ python -m deploy.api.serve &     # 另一个终端
 python scripts/smoke_api.py
 ```
 
-## Docker
+## Docker（容器集合）
+
+本机 Docker Hub 不可达，因此镜像**只使用本地已有基础镜像**构建（`python:3.11-slim`、`redis:7.2`），构建过程不会拉取。
 
 ```bash
-docker build -t agrivlm .
-docker compose up -d api         # 8000
-docker compose up -d frontend    # 3000（nginx 静态页，转发到 8000）
+# 1) 构建 API 镜像（首次会下载 torch CUDA 依赖，约 15 分钟）
+docker compose build api
+
+# 2) 启动集合：api + frontend + redis
+docker compose up -d redis frontend api
+
+# api      http://localhost:8000   （FastAPI + GPU 推理，同时托管前端）
+# frontend http://localhost:3000   （静态页，调用 8000）
+# redis    localhost:6379
+curl http://localhost:8000/health
+python scripts/smoke_api.py
 ```
 
-> 镜像首次构建需要下载 CUDA/PyTorch/vLLM。本机网络无法访问 Docker Hub（`registry-1.docker.io` 超时），因此只做了 `docker compose config` 校验与本地原生服务实测；`.dockerignore` 已排除 data/models/checkpoints。
+Compose 服务：
 
-## vLLM（可选，Linux/WSL2）
+| 服务 | 镜像 | 说明 |
+|---|---|---|
+| api | `agrivlm/api:0.3`（构建） | FastAPI + transformers 推理，GPU，挂载 checkpoints/data/HF 缓存 |
+| frontend | `python:3.11-slim`（本地） | `http.server` 提供静态页 |
+| redis | `redis:7.2`（本地） | 缓存 |
+| vllm | `agrivlm/vllm:0.3`（profile） | vLLM OpenAI 兼容服务，8001 |
+
+已实测：容器内 `torch.cuda.is_available()=True`，`/health`、`/`、`/diagnose`、`/qa` 全部 200，柑橘黄龙病样例诊断正确。
+
+## vLLM（Docker，可选）
 
 ```bash
-python scripts/merge_adapters.py
-python deploy/vllm/serve.py --port 8001   # OpenAI 兼容接口
+docker compose --profile vllm build vllm
+docker compose --profile vllm up -d vllm     # http://localhost:8001/v1
 ```
 
-Windows 原生不支持 vLLM，请使用 `python -m deploy.api.serve`（transformers 后端）。
+- 镜像内固定 `vllm==0.8.5` + `transformers==4.51.3`（0.8.5 不兼容 transformers 5.x）
+- 6GB 显存参数：`--max-model-len 512 --gpu-memory-utilization 0.92 --enforce-eager`
+- 实测：中文 100 tokens 生成约 **2 秒**（transformers 后端约 15s）
+- `api` 与 `vllm` 二选一，同时开会抢 6GB 显存
+
+Windows 原生不支持 vLLM，可选择本 Docker 方案或 WSL2；本机原生 API 用 `python -m deploy.api.serve`。
 
 ## 目录
 

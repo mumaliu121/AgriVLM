@@ -40,6 +40,20 @@ def merge(base_path: Path, sft_path: Path, dpo_path: Path, out_dir: Path) -> Non
     model.save_pretrained(str(out_dir), safe_serialization=True)
     tokenizer.save_pretrained(str(out_dir))
 
+    # transformers 5.x 把 chat template 存成单独 .jinja，且 extra_special_tokens 是 list；
+    # vLLM 0.8.x 使用 transformers 4.x，统一转成 4.x 可读的形式。
+    tokenizer_cfg = out_dir / "tokenizer_config.json"
+    if tokenizer_cfg.exists():
+        cfg = json.loads(tokenizer_cfg.read_text(encoding="utf-8"))
+        if isinstance(cfg.get("extra_special_tokens"), list):
+            cfg["extra_special_tokens"] = {}
+        template = out_dir / "chat_template.jinja"
+        if template.exists() and not cfg.get("chat_template"):
+            cfg["chat_template"] = template.read_text(encoding="utf-8")
+        tokenizer_cfg.write_text(
+            json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
     (out_dir / "merge_info.json").write_text(
         json.dumps(
             {
