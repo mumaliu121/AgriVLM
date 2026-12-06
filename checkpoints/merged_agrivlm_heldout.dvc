@@ -1,0 +1,6 @@
+outs:
+- md5: 0b1d082e03d4c5e3fed1086783ef8e5f.dir
+  size: 3098896638
+  nfiles: 7
+  hash: md5
+  path: merged_agrivlm_heldout
