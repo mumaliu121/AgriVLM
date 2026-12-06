@@ -33,6 +33,10 @@ def main():
     parser.add_argument("--output", type=str, default="checkpoints/stage2")
     parser.add_argument("--exclude", type=str, default="",
                         help="held-out 测试 prompt 集 (sft_test_prompts.jsonl)；训练时剔除其中 id")
+    parser.add_argument("--num-workers", type=int, default=4,
+                        help="DataLoader 进程数，0 表示主进程")
+    parser.add_argument("--max-steps", type=int, default=0,
+                        help=">0 时只跑指定步数（冒烟/测速）")
     args = parser.parse_args()
 
     # Windows GPU 碎片优化
@@ -56,6 +60,8 @@ def main():
         gradient_accumulation_steps=args.ga,
         max_seq_len=args.seq_len,
         output_dir=Path(args.output),
+        num_workers=args.num_workers,
+        max_steps=args.max_steps,
     )
 
     exclude_path = Path(args.exclude) if args.exclude else None

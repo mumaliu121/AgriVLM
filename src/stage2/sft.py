@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 from datasets import Dataset
 from transformers import (
@@ -47,6 +48,9 @@ class SFTConfig:
     output_dir: Path = Path("checkpoints/stage2")
     log_interval: int = 10
     optim: str = "paged_adamw_8bit"
+    num_workers: int = 4          # DataLoader 进程数（0=主进程）
+    max_steps: int = 0            # >0 时用于冒烟（覆盖 epochs）
+    cache_tokenized: bool = True  # 缓存 tokenize 结果，重启跳过预处理
 
 
 def build_sft_dataset(
@@ -54,15 +58,14 @@ def build_sft_dataset(
     tokenizer,
     max_seq_len: int = 512,
     exclude_ids_path: Path | None = None,
+    cache_dir: Path | None = None,
 ) -> Dataset:
-    """将 messages JSONL 转换为 HF Dataset。
+    """将 messages JSONL 转换为 HF Dataset（定长预 padding + 磁盘缓存）。
 
-    每条记录转换为聊天模板形式：
-      User: {crop} 叶片出现异常，可能患有 {disease}。请诊断。
-      Assistant: {assistant_response}
-
-    exclude_ids_path: 可选 held-out 测试 prompt 集（sft_test_prompts.jsonl），
-    其中的 id 会被剔除，保证训练/评估不重叠。
+    性能要点：
+    - 所有样本 pad 到 max_seq_len，避免 Trainer 每步做动态 padding/collate；
+    - 结果以 numpy int64 列存成 Arrow，DataLoader 直接按行取，CPU 开销极小；
+    - 可选缓存，重启训练无需重新 tokenize。
     """
     # 载入 held-out id 集合
     exclude_ids: set[str] = set()
@@ -75,7 +78,24 @@ def build_sft_dataset(
                 exclude_ids.add(rid)
         logger.info(f"剔除 held-out 测试 id {len(exclude_ids)} 个")
 
-    records = []
+    cache_path: Path | None = None
+    if cache_dir is not None:
+        tag = f"{Path(records_path).stem}_len{max_seq_len}_ex{len(exclude_ids)}"
+        cache_path = Path(cache_dir) / tag
+        if cache_path.exists():
+            logger.info(f"加载 tokenize 缓存: {cache_path}")
+            return Dataset.load_from_disk(str(cache_path))
+
+    pad_id = tokenizer.pad_token_id
+    if pad_id is None:
+        pad_id = tokenizer.eos_token_id
+    chat_start = tokenizer.encode("[助手]", add_special_tokens=False)
+
+    input_ids_list: list[list[int]] = []
+    labels_list: list[list[int]] = []
+    mask_list: list[list[int]] = []
+    missed = 0
+
     with open(records_path, encoding="utf-8") as f:
         for line in f:
             r = json.loads(line.strip())
@@ -84,12 +104,10 @@ def build_sft_dataset(
             if r.get("id") in exclude_ids:
                 continue
             messages = r["messages"]
-            # 提取 crop/disease
             meta = r.get("meta", {})
             crop = meta.get("crop", "未知作物")
             disease = meta.get("disease", "未知病害")
 
-            # 构建统一 conversation
             user_texts = []
             for msg in messages:
                 if isinstance(msg["content"], list):
@@ -102,8 +120,11 @@ def build_sft_dataset(
             user_text = "\n".join(user_texts)
             assistant_text = messages[-1]["content"] if messages else ""
 
-            # 添加作物+病害上下文提示
-            full_prompt = f"[系统] 你是一名作物病虫害诊断助手。\n[用户] 作物: {crop}，疑似病害: {disease}。\n{user_text}\n[助手] {assistant_text}"
+            full_prompt = (
+                f"[系统] 你是一名作物病虫害诊断助手。\n"
+                f"[用户] 作物: {crop}，疑似病害: {disease}。\n{user_text}\n"
+                f"[助手] {assistant_text}"
+            )
 
             enc = tokenizer(
                 full_prompt,
@@ -112,24 +133,35 @@ def build_sft_dataset(
                 padding=False,
                 return_tensors=None,
             )
-            input_ids = enc["input_ids"]
-            # 找出 [助手] 后第一个 token 的位置作为 labels start
-            chat_start = tokenizer.encode("[助手]", add_special_tokens=False)
-            labels = [-100] * len(input_ids)
+            ids = list(enc["input_ids"])
+            labels = [-100] * len(ids)
             try:
-                idx = input_ids.index(chat_start[0])
-                labels[idx:] = input_ids[idx:]
-            except ValueError:
-                pass  # 没找到则全部预测
+                idx = ids.index(chat_start[0])
+                labels[idx:] = ids[idx:]
+            except (ValueError, IndexError):
+                missed += 1
 
-            records.append({
-                "input_ids": input_ids,
-                "labels": labels,
-                "attention_mask": enc["attention_mask"],
-            })
+            pad_len = max_seq_len - len(ids)
+            input_ids_list.append(ids + [pad_id] * pad_len)
+            labels_list.append(labels + [-100] * pad_len)
+            mask_list.append(list(enc["attention_mask"]) + [0] * pad_len)
 
-    logger.info(f"构建数据集: {len(records)} 条")
-    return Dataset.from_list(records)
+    if missed:
+        logger.warning(f"{missed} 条样本未找到 [助手] 标记，labels 全为 -100")
+
+    dataset = Dataset.from_dict({
+        "input_ids": np.asarray(input_ids_list, dtype=np.int64),
+        "labels": np.asarray(labels_list, dtype=np.int64),
+        "attention_mask": np.asarray(mask_list, dtype=np.int64),
+    })
+
+    if cache_path is not None:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        dataset.save_to_disk(str(cache_path))
+        logger.info(f"tokenize 缓存已保存: {cache_path}")
+
+    logger.info(f"构建数据集: {len(dataset)} 条, 定长 {max_seq_len}")
+    return dataset
 
 
 def train(config: SFTConfig, records_path: Path, exclude_ids_path: Path | None = None) -> Path:
@@ -171,7 +203,13 @@ def train(config: SFTConfig, records_path: Path, exclude_ids_path: Path | None =
     model.print_trainable_parameters()
 
     # 加载数据集（先处理，避免 LoRA 包装后内存翻倍）
-    dataset = build_sft_dataset(records_path, tokenizer, config.max_seq_len, exclude_ids_path)
+    dataset = build_sft_dataset(
+        records_path,
+        tokenizer,
+        config.max_seq_len,
+        exclude_ids_path,
+        cache_dir=Path("data/processed/sft_token_cache") if config.cache_tokenized else None,
+    )
     logger.info(f"训练集: {len(dataset)} 条")
 
     # 计算 warmup steps（基于数据量和 batch）
@@ -190,9 +228,12 @@ def train(config: SFTConfig, records_path: Path, exclude_ids_path: Path | None =
         logging_steps=config.log_interval,
         save_strategy="epoch",
         report_to="none",
-        dataloader_num_workers=0,
+        dataloader_num_workers=config.num_workers,
+        dataloader_pin_memory=True,
+        dataloader_persistent_workers=config.num_workers > 0,
         remove_unused_columns=False,
         optim=config.optim,
+        max_steps=config.max_steps if config.max_steps > 0 else -1,
     )
 
     trainer = Trainer(
