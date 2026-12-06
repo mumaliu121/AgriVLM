@@ -1,4 +1,4 @@
-# AgriVLM 瀹瑰櫒闆嗗悎锛歛pi + frontend + redis锛堝彲閫?vllm profile锛?# 鍩虹闀滃儚鍏ㄩ儴浣跨敤鏈湴宸叉湁闀滃儚锛岄伩鍏嶄粠 Docker Hub 鎷夊彇锛?#   python:3.11-slim锛坅pi 鏋勫缓鍩虹 / frontend 闈欐€佹湇鍔★級
+﻿# AgriVLM 鐎圭懓娅掗梿鍡楁値閿涙瓫pi + frontend + redis閿涘牆褰查柅?vllm profile閿?# 閸╄櫣顢呴梹婊冨剼閸忋劑鍎存担璺ㄦ暏閺堫剙婀村鍙夋箒闂€婊冨剼閿涘矂浼╅崗宥勭矤 Docker Hub 閹峰褰囬敍?#   python:3.11-slim閿涘潊pi 閺嬪嫬缂撻崺铏诡攨 / frontend 闂堟瑦鈧焦婀囬崝鈽呯礆
 #   redis:7.2
 name: agrivlm
 
@@ -18,7 +18,7 @@ services:
       - ./logs:/workspace/logs
       - ${USERPROFILE}/.cache/huggingface:/workspace/hf_cache
     environment:
-      - AGRIVLM_MODEL_PATH=/workspace/checkpoints/merged_agrivlm
+      - AGRIVLM_MODEL_PATH=/workspace/checkpoints/merged_agrivlm_heldout
       - HF_HOME=/workspace/hf_cache
       - HF_ENDPOINT=https://hf-mirror.com
       - REDIS_URL=redis://redis:6379/0
@@ -45,7 +45,7 @@ services:
       - "6379:6379"
     restart: unless-stopped
 
-  # 鍙€夛細Linux 瀹瑰櫒鍐呯殑 vLLM OpenAI 鍏煎鏈嶅姟
+  # 閸欘垶鈧绱癓inux 鐎圭懓娅掗崘鍛畱 vLLM OpenAI 閸忕厧顔愰張宥呭
   # docker compose --profile vllm build vllm
   # docker compose --profile vllm up -d vllm
   vllm:
@@ -60,14 +60,14 @@ services:
     gpus: all
     volumes:
       - ./checkpoints:/models:ro
-    # 6GB 显存：限制上下文/批大小，提高显存占比给 KV cache
+    # 6GB 鏄惧瓨锛氶檺鍒朵笂涓嬫枃/鎵瑰ぇ灏忥紝鎻愰珮鏄惧瓨鍗犳瘮缁?KV cache
     command:
       - python
       - -m
       - vllm.entrypoints.openai.api_server
-      - --model=/models/merged_agrivlm
+      - --model=/models/merged_agrivlm_heldout
       - --served-model-name=agrivlm
-      - --chat-template=/models/merged_agrivlm/chat_template.jinja
+      - --chat-template=/models/merged_agrivlm_heldout/chat_template.jinja
       - --host=0.0.0.0
       - --port=8000
       - --max-model-len=512
@@ -77,4 +77,6 @@ services:
       - --enforce-eager
       - --dtype=bfloat16
     restart: unless-stopped
+
+
 
