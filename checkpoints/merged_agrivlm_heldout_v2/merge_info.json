@@ -1,0 +1,6 @@
+{
+  "base": "D:\\系统\\桌面\\en\\大模型\\models\\Qwen2.5-1.5B-Instruct",
+  "sft_adapter": "D:\\系统\\桌面\\en\\大模型\\checkpoints\\stage2_exclude\\final",
+  "dpo_adapter": "D:\\系统\\桌面\\en\\大模型\\checkpoints\\stage3_heldout\\final",
+  "dtype": "bfloat16"
+}

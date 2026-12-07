@@ -1,0 +1,5 @@
+outs:
+- md5: fe610ecd9f19bf7066bb0de6eaaab21c
+  size: 3087467144
+  hash: md5
+  path: model.safetensors

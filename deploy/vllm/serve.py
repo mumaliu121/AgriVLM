@@ -25,7 +25,7 @@ import sys
 
 def main():
     parser = argparse.ArgumentParser(description="AgriVLM vLLM 服务")
-    parser.add_argument("--model", default="checkpoints/merged_agrivlm")
+    parser.add_argument("--model", default="checkpoints/merged_agrivlm_heldout")
     parser.add_argument("--served-name", default="agrivlm")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8001)
@@ -33,7 +33,23 @@ def main():
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.85)
     parser.add_argument("--max-model-len", type=int, default=2048)
     parser.add_argument("--dtype", default="bfloat16")
+    parser.add_argument("--health-check", action="store_true",
+                        help="不启动服务，仅探测运行中的 vLLM（GET /v1/models）")
     args = parser.parse_args()
+
+    # 健康探测模式：用于在已启动的 vLLM 上验证连通性
+    if args.health_check:
+        import requests
+        url = f"http://{args.host if args.host != '0.0.0.0' else '127.0.0.1'}:{args.port}/v1/models"
+        try:
+            r = requests.get(url, timeout=5)
+            r.raise_for_status()
+            models = [m.get("id") for m in r.json().get("data", [])]
+            print(f"[ok] vLLM 已运行: {url}\n  已服务模型: {models}")
+            return
+        except Exception as e:
+            print(f"[error] 无法连接 vLLM {url}: {e}")
+            sys.exit(1)
 
     if importlib.util.find_spec("vllm") is None:
         print(
