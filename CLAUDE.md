@@ -128,16 +128,21 @@
   - `agrivlm/vllm:0.3`：vLLM 0.8.5 + transformers 4.51.3，6GB 参数 `max-model-len 512 / 0.92 / enforce-eager`，实测 100 tokens ≈ 2s
   - 修复：transformers 5.x 的 `extra_special_tokens` list 与 `chat_template.jinja` 已由 merge 脚本转换为 vLLM 可读格式
 
-### 🔄 当前 — vLLM 与 100 条评估完成
+### 🔄 当前 — vLLM、100 条评估与安全/healthy 修复完成
 - vLLM 端到端 P95 **2.05s**（WSL2 客户端 20 次），transformers 后端 100 条 P95 29.0s
 - held-out 100 条：v2 **acc 0.800** 优于 v1 0.750；部署（compose api/vllm）已切到 `merged_agrivlm_heldout_v2`
-- 下一步：补长尾农药商品名（high 占比 50% 偏高）；healthy 误报专项；KB 类别均衡
+- 安全误报 + healthy 均衡修复（2026-12-08，`ae18c62`）：
+  - `safety.py`：KB 词表新增"X% 农药名"抽取模式（旧模式只抓"名+剂型"，漏掉 KB 高频"20% 叶青唑 1500 倍液"写法）；登记库补叶青唑
+  - `generate_pairs.py` / `generate_kb.py`：KB 加 `healthy_<crop>` 10 类，healthy 从 apple-only 30 条扩到 11 作物 330 条；索引 111→121 chunks，healthy cherry 图现检索到 cherry-healthy 块
+  - 100 条复测：acc 0.80→**0.81**（healthy 检索改善）；healthy 检索落空(conf 0.0) 5→0；ungrounded 50→56（噪声，非本次 fix 目标——见下）
+- 剩余 ungrounded 主因是**模型级**：56 条全部由 treatment 里推荐的农药触发（diagnosis 无农药），且这些农药 KB 无法 grounding；需补登记库商品名或放宽通用农药片段抽取，属下一轮
+- 下一步：安全登记库补长尾商品名（降低 ungrounded）；healthy 提示层强化"无病"判定（模型仍 15/38 误诊）；KB 类别均衡
 
 ### ⏳ 待执行
 | 阶段 | 入口 | 说明 |
 |---|---|---|
-| 安全长尾 | `src/stage4/safety.py` | 登记库补常见商品名（阿米西达等），降低 ungrounded/high 占比 |
-| healthy 误报 | `src/stage4/prompt_engine.py` | 100 条中约 15 例 healthy 图被判病害，需在提示/后处理中加强“无病”判定 |
+| 安全长尾 | `src/stage4/safety.py` | 登记库补长尾商品名 + 放宽通用农药片段抽取，降低 treatment 触发的 ungrounded（100 条 56 条） |
+| healthy 误报 | `src/stage4/prompt_engine.py` | 100 条中 healthy 图仍 15/38 被判病害（KB 已补齐检索证据，但模型层仍过度诊断）；需在提示/后处理加强"无病"判定 |
 | 知识库均衡 | `src/stage4/generate_pairs.py` | 部分类别模板偏少 |
 
 ## 环境信息
@@ -166,10 +171,10 @@ loguru:    已安装
 7. **Git 不在默认 PATH**：本机 Git 位于 `D:\BaiduNetdiskDownload\软件\git\Git`，已写入用户 PATH；新终端生效
 8. **LLM held-out 已严格**：SFT 已用 `--exclude` 剔除 607 条重训；DPO 基于新 SFT + 无泄漏偏好对重训（`stage3_heldout`），已消除次要泄漏
 9. **推理延迟**：transformers 单条 12–25s；100 条 held-out P95 29.0s、avg 18–21s，连续长跑降频明显；vLLM 后端 P95 **2.05s**（100 tokens），但 6GB 下 `max-model-len=512` 会截断长答案；4bit 省显存不提速（19.5s vs 14.9s）
-10. **安全三档已降误报**：no_pesticide / grounded → low，确无依据 → high；登记库 23 种 + KB 词表，长尾商品名仍会漏；100 条中 high 占 50（多为长尾农药名导致的 ungrounded）
+10. **安全三档已降误报**：no_pesticide / grounded → low，确无依据 → high；登记库 24 种 + KB 词表（含"X% 农药名"抽取）。100 条中 ungrounded 56，全部由 treatment 推荐农药触发（diagnosis 无农药），主因是模型推荐了 KB 无法 grounding 的农药——需补登记库商品名或放宽通用抽取
 11. **跨作物串味已缓解**：文本块 crop 不符降权 0.4 + 图像优先 + Stage1 提示；crop 填错时仍可能影响文本证据
 12. **Docker 已可用（避开 Hub）**：基于本地 `python:3.11-slim` / `redis:7.2` 构建 `agrivlm/api:0.3` 与 `agrivlm/vllm:0.3`，容器内 GPU、API 冒烟、vLLM 生成均实测通过；Hub 仍不可达，新基础镜像需离线导入
-13. **知识库覆盖**：已扩到 25 类 / 1230 条 / 111 chunks，但部分类别模板很少，分布不均衡
+13. **知识库已均衡（healthy）**：KB 扩到 25 类 / 1530 条 / 121 chunks，healthy 从 apple-only 扩到 11 作物 330 条（`ae18c62`），healthy 检索落空消除；部分病害类别模板仍偏少
 14. **faiss 中文路径**：`faiss.write_index(str(path))` 在中文目录会失败，已改用 `serialize_index` 写字节
 
 ## 下一步行动
@@ -185,7 +190,8 @@ loguru:    已安装
 8. ~~vLLM 后端接入~~ ✅ 已完成 (2026-12-07)：`VLLMBackend` + `serve.py --health-check` + 冒烟脚本；Linux 实测 100 tokens ≈ 2s
 9. ~~Linux/WSL2 端到端 P95 验证~~ ✅ 已完成 (2026-12-08)：vLLM P95 2.05s
 10. ~~扩大 held-out 评估样本量~~ ✅ 已完成 (2026-12-08)：100 条，v2 acc 0.800 / v1 0.750
-11. 下一步：补长尾农药商品名（降低 high 占比）；healthy 误报专项；KB 类别均衡
+11. ~~安全词表补 KB 农药名 + healthy 按作物均衡~~ ✅ 已完成 (2026-12-08)：`ae18c62`，acc 0.80→0.81，healthy 检索落空消除
+12. 下一步：补长尾农药商品名（降 treatment 触发 ungrounded）；healthy 提示层强化"无病"判定；KB 剩余类别均衡
 ```
 
 ## GitHub 状态
@@ -193,7 +199,9 @@ loguru:    已安装
 ```
 远程:  https://github.com/mumaliu121/AgriVLM.git
 分支:  main
-  HEAD     feat(eval)    vLLM P95 2.05s 实测 + held-out 100 条（v2 0.800），部署切 v2
+  (HEAD)  docs        安全/healthy 修复结果，acc 0.81，ungrounded 归因
+  ae18c62  fix(stage4)  安全词表补 KB 农药名 + healthy 按作物均衡
+  a0beb28  feat(eval)    vLLM P95 2.05s 实测 + held-out 100 条（v2 0.800），部署切 v2
   8d62089  feat(stage3)  DPO held-out 重训消除泄漏 + vLLM 后端接入
   1c54b2c  docs          严格 held-out SFT 结果 0.750 与产物说明
   36d1835  chore(deploy)   容器切到严格 held-out 合并模型
