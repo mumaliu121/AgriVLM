@@ -68,10 +68,17 @@ class PromptEngine:
             f"\n检索结果:\n{self._format_context(context)}\n"
         )
         if image_desc:
-            user_content += (
-                "\n注意：上面的“图像描述”是 Stage 1 图像分类器的输出。"
-                "若其相似度 ≥ 0.5，诊断必须采用该候选病害，不得改成其他病害。\n"
-            )
+            if "健康" in image_desc and "被分类为健康" in image_desc:
+                user_content += (
+                    "\n注意：Stage 1 图像分类判定为【健康】。"
+                    "除非检索结果有明确病斑证据且与用户描述一致，"
+                    "否则诊断应为「健康」，不得改判为任何病害。"
+                )
+            else:
+                user_content += (
+                    "\n注意：上面的“图像描述”是 Stage 1 图像分类器的输出。"
+                    "若其相似度 ≥ 0.5，诊断必须采用该候选病害，不得改成其他病害。\n"
+                )
         if self.chain_of_thought:
             user_content += f"\n{cot}\n"
 

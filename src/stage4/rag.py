@@ -370,8 +370,16 @@ class AgriRAG:
         except Exception:
             pass
         label = f"{cn}（{cls_text}）" if cn else cls_text
+        score = float(top.get("score", 0.0))
+        # 健康类：单独强调，避免被 LLM 当成普通候选病害改写
+        if disease.startswith("healthy") or "healthy" in cls_text.lower():
+            return (
+                f"Stage 1 图像分类候选：健康（{cls_text}），相似度 {score:.2f}。"
+                "该图像被分类为健康叶片，除非用户描述/检索结果有明确病斑证据，"
+                "否则应判定为健康，不要改成病害。"
+            )
         return (
-            f"Stage 1 图像分类候选：{label}，相似度 {float(top.get('score', 0.0)):.2f}。"
+            f"Stage 1 图像分类候选：{label}，相似度 {score:.2f}。"
             "请优先采用该诊断。"
         )
 
