@@ -41,8 +41,11 @@ def generate_kb(output_dir: Path = Path("data/raw/text/knowledge_base"), n_sampl
     docs = []
     idx = 0
     for disease, kb in DISEASE_KB.items():
-        if disease == "healthy":
-            # 健康类只有诊断和养护
+        # 健康类（含 healthy_<crop> 细分项）统一 disease="healthy"，与 Stage 1 通用
+        # "healthy" 解析对齐；crop 字段保留具体作物，供跨作物降权用
+        effective_disease = "healthy" if disease.startswith("healthy") else disease
+        if disease.startswith("healthy"):
+            # 健康类（含按作物细分的 healthy_<crop>）只有诊断和养护
             templates_subset = [
                 lambda kb: f"【诊断】{kb['diagnosis']}",
                 lambda kb: f"【养护】{kb['treatment']}",
@@ -58,7 +61,7 @@ def generate_kb(output_dir: Path = Path("data/raw/text/knowledge_base"), n_sampl
                     "id": f"kb_{idx:05d}",
                     "text": text,
                     "crop": kb["crop"],
-                    "disease": disease,
+                    "disease": effective_disease,
                     "source": "plant_village_kb",
                 })
                 idx += 1

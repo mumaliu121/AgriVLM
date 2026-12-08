@@ -47,6 +47,7 @@ PESTICIDE_DB: dict[str, dict[str, Any]] = {
     "霜霉威": {"dosage_range": (600, 1000), "crop": ["黄瓜", "番茄"], "safety_interval_days": 7, "label": "72.2% 水剂"},
     "春雷霉素": {"dosage_range": (500, 1000), "crop": ["番茄", "柑橘"], "safety_interval_days": 7, "label": "2% 水剂"},
     "噻虫嗪": {"dosage_range": (3000, 5000), "crop": ["番茄", "黄瓜"], "safety_interval_days": 7, "label": "25% 水分散粒剂"},
+    "叶青唑": {"dosage_range": (1000, 2000), "crop": ["辣椒", "番茄", "黄瓜"], "safety_interval_days": 7, "label": "20% 悬浮剂"},
 }
 
 # 农药别名/英文映射
@@ -74,7 +75,22 @@ _PESTICIDE_PATTERNS = [
 _KB_NAME_PATTERN = re.compile(
     r"([\u4e00-\u9fa5][\u4e00-\u9fa5·]{1,9})\s*(?:可湿性粉剂|悬浮剂|水分散粒剂|乳油|原药|原粉|倍液|倍|粉剂)"
 )
-_STOPWORDS = {"使用", "建议", "喷施", "喷药", "选用", "药剂", "农药", "杀菌剂", "可湿性", "悬浮"}
+_STOPWORDS = {
+    "使用", "建议", "喷施", "喷药", "选用", "药剂", "农药", "杀菌剂", "可湿性", "悬浮",
+    # 百分比模式易抓到的非药名碎片
+    "以上", "休眠期喷", "冬季喷", "全株", "一天", "一周", "每周",
+}
+
+# “X% 农药名”模式：KB 里高频写法（如“20% 叶青唑 1500 倍液”），
+# 百分比在前、药名紧随，药名贪婪吃到 非中文/数字/句尾 边界为止，
+# 避免懒惰量词把 叶青唑 截成 叶青
+_KB_PERCENT_NAME_PATTERN = re.compile(
+    r"\d+(?:\.\d+)?\s*[%％]\s*([一-龥·]{2,8})"
+)
+# 药名后的“用途/剂型尾巴”，需截断（“原药直接涂” 的 直接涂、“三唑酮水分散粒剂” 的 剂型）
+_NAME_TAIL_STOP = re.compile(
+    r"(可湿性粉剂|水分散粒剂|悬浮剂|原粉|原药|原液|乳油|直接涂|直接灌|不兑水|兑水|不|涂|灌|撒).*$"
+)
 
 # 模型常把整句写进 pesticide_name（如“非靶标药剂禁止使用”），这些不是农药名
 _GENERIC_PHRASES = (
@@ -111,6 +127,16 @@ class SafetyChecker:
             text = str(chunk.get("text", ""))
             for m in _KB_NAME_PATTERN.finditer(text):
                 name = m.group(1).strip()
+                if len(name) >= 2 and name not in _STOPWORDS:
+                    names.add(name)
+            for m in _KB_PERCENT_NAME_PATTERN.finditer(text):
+                name = m.group(1).strip()
+                name = _NAME_TAIL_STOP.sub("", name).strip()
+                # 去掉可能粘上的“以上/天/周”等尾巴
+                for stop in ("以上", "天", "周", "次", "喷", "灌", "涂", "撒"):
+                    if name.endswith(stop) and len(name) > len(stop):
+                        name = name[: -len(stop)]
+                name = name.strip()
                 if len(name) >= 2 and name not in _STOPWORDS:
                     names.add(name)
         return names
