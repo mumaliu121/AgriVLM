@@ -30,11 +30,13 @@ PlantVillage 30,247 张 / 25 类（作物 × 病害）
 | Stage 1 Top-5 / macro-F1 | **1.0000 / 0.9774** | 同上 |
 | RAG 图像→知识 hit@5 | **1.000** | 200 张 held-out 图像 |
 | RAG 中文问句→知识 hit@5 | **1.000** | 20 条中文症状描述 |
-| LLM 诊断准确率 | **0.750** | 20 条 SFT held-out prompt（607 条中抽样），图像模式（Stage1→RAG→LLM） |
-| 服务 P95 延迟 | **≈24 s（held-out 20 条）** | 3060 6GB bf16；连续推理后段会降频 |
-| 安全判定分布 | low 10 / high 10 | 三档判定：high 仅“检索/登记库都无依据的农药” |
+| LLM 诊断准确率（v2） | **0.800** | 100 条 SFT held-out prompt（607 条中抽样），图像模式（Stage1→RAG→LLM），95% CI ±8% |
+| LLM 诊断准确率（v1） | 0.750 | 同上 100 条；20 条时为 0.750，样本扩大后未漂移 |
+| 服务 P95 延迟（transformers） | **29.0 s** | 100 条连续推理，3060 6GB bf16；受降频影响在 18–30 s 波动 |
+| 服务 P95 延迟（vLLM） | **2.05 s** | WSL2 客户端 20 次计时，vLLM 0.8.5，100 tokens 级问答 |
+| 安全判定分布 | low 50 / high 50 | 三档判定：high 仅“检索/登记库都无依据的农药”；长尾商品名仍会漏 |
 
-完整报告见 `eval/reports/stage4_eval_heldout.json`（默认不入库，可重新生成）。
+完整报告见 `eval/reports/stage4_eval_heldout_v1_n100.json` / `_v2_n100.json`（默认不入库，可重新生成）。
 
 ## 快速开始
 
@@ -59,7 +61,7 @@ python run_stage3.py
 
 # 6. Stage 4：建索引 + 评估
 python run_stage4.py
-python -m src.stage4.eval_pipeline --llm-n 20
+python -m src.stage4.eval_pipeline --llm-n 100   # 100 条更稳；快速冒烟可用 20
 
 # 7. 合并 adapter → 完整模型
 python scripts/merge_adapters.py
@@ -131,11 +133,19 @@ Compose 服务：
 ```bash
 docker compose --profile vllm build vllm
 docker compose --profile vllm up -d vllm     # http://localhost:8001/v1
+curl http://localhost:8001/v1/models
 ```
 
 - 镜像内固定 `vllm==0.8.5` + `transformers==4.51.3`（0.8.5 不兼容 transformers 5.x）
 - 6GB 显存参数：`--max-model-len 512 --gpu-memory-utilization 0.92 --enforce-eager`
-- 实测：中文 100 tokens 生成约 **2 秒**（transformers 后端约 15s）
+- 实测（WSL2 客户端，20 次）：**avg 1.90s / P50 1.88s / P95 2.05s**；transformers 后端同条件约 18–30s
+- 端到端冒烟（Linux/WSL2 客户端只需 `requests`，不必装 torch）：
+
+```bash
+AGRIVLM_VLLM_BASE_URL=http://localhost:8001/v1 \
+    python3 scripts/vllm_client_smoke.py --repeat 20 --target-p95 5
+```
+
 - `api` 与 `vllm` 二选一，同时开会抢 6GB 显存
 
 Windows 原生不支持 vLLM，可选择本 Docker 方案或 WSL2；本机原生 API 用 `python -m deploy.api.serve`。
@@ -166,11 +176,12 @@ scripts/smoke_api.py          # API 端到端冒烟
 ## 已知限制
 
 1. 6GB 显存下 1.5B bf16 单条推理约 12–25s；4bit 只省显存（2.95→1.1GB）不提速（19.5s vs 14.9s）。
-2. LLM 诊断准确率 0.75（严格 held-out：SFT 用 `--exclude` 剔除 607 条后重训），仍弱于 Stage 1 图像检索（0.987）；已用“分类器候选”约束 LLM。
-3. 安全判定为三档：无农药 low、有依据 low、确无依据 high；登记库 23 种 + KB 词表，长尾商品名仍会漏。
-4. DPO 仍复用旧 SFT 输出构造的合成偏好对；严格意义上 DPO 也应基于新 SFT 重训。
+2. LLM 诊断准确率 0.800（100 条严格 held-out，v2 无泄漏 DPO）；仍弱于 Stage 1 图像检索（0.987）。主要错误是 healthy 图被误诊为病害（约 15/25 例），其次是个别病害命名与关键词表不一致。
+3. 安全判定为三档：无农药 low、有依据 low、确无依据 high；100 条中 high 占 50，多数是长尾农药商品名未登记导致的 ungrounded，需继续补库。
+4. DPO 已基于新 SFT（`stage2_exclude`）与无泄漏偏好对重训（`stage3_heldout`），`merged_agrivlm_heldout_v2` 即 SFT+新 DPO 合并结果。
 5. KB 已扩到 25 类 / 1230 条 / 111 chunks，但部分类别模板很少，覆盖不均衡。
-6. 连续批量推理会触发 3060 降频，P95 从 ~24s 恶化到 ~69s；单条请求仍在 19–25s。
+6. 连续 transformers 批量推理会触发 3060 降频：100 条 P95 29.0s、avg 18–21s，单条在 3.5–29s 间波动；vLLM 连续 20 次未观察到同等级降频（P95 2.05s）。
+7. vLLM 仅 Linux/WSL2/Docker 可用；6GB 下 `--max-model-len 512` 会截断长答案，适合问答/诊断短输出。
 
 ## 数据与许可
 

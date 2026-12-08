@@ -154,7 +154,7 @@ def llm_metrics(n: int = 20, held_out: bool = True) -> dict:
     items = items[:n]
 
     rows = []
-    for item in items:
+    for idx, item in enumerate(items, 1):
         crop, disease, symptom = item["crop"], item["disease"], item["prompt"]
         t0 = time.perf_counter()
         hint = ""
@@ -184,6 +184,12 @@ def llm_metrics(n: int = 20, held_out: bool = True) -> dict:
             "latency_ms": latency,
             "mode": "image" if item["image"] else "text",
         })
+        if idx % 10 == 0:
+            done = sum(r["correct"] for r in rows) / idx
+            print(
+                f"      {idx}/{len(items)} acc={done:.3f} 最近 {latency / 1000:.1f}s",
+                flush=True,
+            )
 
     latencies = sorted(r["latency_ms"] for r in rows)
     p95 = latencies[max(0, int(len(latencies) * 0.95) - 1)] if latencies else 0.0
@@ -199,6 +205,7 @@ def llm_metrics(n: int = 20, held_out: bool = True) -> dict:
         "grounding_counts": dict(grounding),
         "test_source": source,
         "held_out": held_out and source.startswith("held-out"),
+        "backend": llm.info(),
         "samples": rows,
     }
 

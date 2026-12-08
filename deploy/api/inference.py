@@ -21,8 +21,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-import torch
-
+# torch 延迟导入：vLLM 客户端只依赖 requests，WSL/Linux 客户端冒烟无需装 torch
 MODEL_PATH = Path(os.environ.get("AGRIVLM_MODEL_PATH", "checkpoints/merged_agrivlm"))
 BASE_PATH = Path(os.environ.get("AGRIVLM_BASE_MODEL", "models/Qwen2.5-1.5B-Instruct"))
 QUANT = os.environ.get("AGRIVLM_QUANT", "").lower()  # "4bit" 或 ""
@@ -74,6 +73,7 @@ def _quant_config():
     if QUANT != "4bit":
         return None
     try:
+        import torch
         from transformers import BitsAndBytesConfig
     except ImportError:
         import sys
@@ -89,6 +89,7 @@ def _quant_config():
 
 class LocalLLM:
     def __init__(self, model_path: Path = MODEL_PATH):
+        import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         self.model_path = model_path
@@ -126,6 +127,8 @@ class LocalLLM:
         temperature: float = 0.2,
         max_new_tokens: int = 384,
     ) -> str:
+        import torch
+
         text = self.tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True
         )

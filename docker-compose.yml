@@ -1,4 +1,4 @@
-﻿# AgriVLM 鐎圭懓娅掗梿鍡楁値閿涙瓫pi + frontend + redis閿涘牆褰查柅?vllm profile閿?# 閸╄櫣顢呴梹婊冨剼閸忋劑鍎存担璺ㄦ暏閺堫剙婀村鍙夋箒闂€婊冨剼閿涘矂浼╅崗宥勭矤 Docker Hub 閹峰褰囬敍?#   python:3.11-slim閿涘潊pi 閺嬪嫬缂撻崺铏诡攨 / frontend 闂堟瑦鈧焦婀囬崝鈽呯礆
+# AgriVLM 鐎圭懓娅掗梿鍡楁値閿涙瓫pi + frontend + redis閿涘牆褰查柅?vllm profile閿?# 閸╄櫣顢呴梹婊冨剼閸忋劑鍎存担璺ㄦ暏閺堫剙婀村鍙夋箒闂€婊冨剼閿涘矂浼╅崗宥勭矤 Docker Hub 閹峰褰囬敍?#   python:3.11-slim閿涘潊pi 閺嬪嫬缂撻崺铏诡攨 / frontend 闂堟瑦鈧焦婀囬崝鈽呯礆
 #   redis:7.2
 name: agrivlm
 
@@ -18,7 +18,7 @@ services:
       - ./logs:/workspace/logs
       - ${USERPROFILE}/.cache/huggingface:/workspace/hf_cache
     environment:
-      - AGRIVLM_MODEL_PATH=/workspace/checkpoints/merged_agrivlm_heldout
+      - AGRIVLM_MODEL_PATH=/workspace/checkpoints/merged_agrivlm_heldout_v2
       - HF_HOME=/workspace/hf_cache
       - HF_ENDPOINT=https://hf-mirror.com
       - REDIS_URL=redis://redis:6379/0
@@ -65,9 +65,9 @@ services:
       - python
       - -m
       - vllm.entrypoints.openai.api_server
-      - --model=/models/merged_agrivlm_heldout
+      - --model=/models/merged_agrivlm_heldout_v2
       - --served-model-name=agrivlm
-      - --chat-template=/models/merged_agrivlm_heldout/chat_template.jinja
+      - --chat-template=/models/merged_agrivlm_heldout_v2/chat_template.jinja
       - --host=0.0.0.0
       - --port=8000
       - --max-model-len=512

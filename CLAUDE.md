@@ -111,6 +111,16 @@
     `deploy/vllm/serve.py` 支持 `--health-check`，默认模型切到 `merged_agrivlm_heldout_v2`；
     `scripts/vllm_client_smoke.py` 端到端冒烟（Windows 无 vLLM 时输出 WSL2/Docker 引导）
   - P1：Windows 原生无 vLLM，代码已接入但未实测；Linux 容器内 vLLM 0.8.5 已实测 100 tokens ≈ 2s
+- **vLLM 实测 + held-out 100 条（2026-12-08）**
+  - WSL2 客户端（`python3` + requests，不装 torch）跑 `scripts/vllm_client_smoke.py --repeat 20`：
+    **avg 1.90s / P50 1.88s / P95 2.05s**，0 失败；`inference.py` 的 `torch` 改为延迟导入，vLLM 客户端零 torch 依赖
+  - `scripts/vllm_client_smoke.py` 新增 `--repeat/--warmup/--max-tokens/--target-p95`，输出 avg/P50/P95/min/max 并按 5s 目标判定
+  - compose 的 `api` 与 `vllm` 模型路径均切到 `merged_agrivlm_heldout_v2`；重启后 vLLM 冒烟 P95 1.93s
+  - held-out 100 条（seed 42，图像模式，`--reuse` 复用 Stage1/RAG）：
+    v1 **acc 0.750**（P95 30.4s，high 52/low 48，ungrounded 52）；
+    v2 **acc 0.800**（P95 29.0s，high 50/low 50，ungrounded 50）
+  - 结论：20 条时 v2 0.700 属抽样波动（95% CI ±18%），100 条下 CI ±8%，v2 实际优于 v1
+  - 主要错误：healthy 图被误诊为病害（约 15/25 例），其次病名与关键词表不一致
 - **Docker 容器集合重建（2026-12-06）**
   - 本机 Docker Hub 不可达，改用本地基础镜像 `python:3.11-slim` / `redis:7.2`，不拉取
   - `agrivlm/api:0.3`：torch 2.6 cu124 + transformers 5.17（固定，避免 JIT kernel）；容器内 `torch.cuda.is_available()=True`
@@ -118,17 +128,16 @@
   - `agrivlm/vllm:0.3`：vLLM 0.8.5 + transformers 4.51.3，6GB 参数 `max-model-len 512 / 0.92 / enforce-eager`，实测 100 tokens ≈ 2s
   - 修复：transformers 5.x 的 `extra_special_tokens` list 与 `chat_template.jinja` 已由 merge 脚本转换为 vLLM 可读格式
 
-### 🔄 当前 — P0/P1 完成，进入实测优化
-- 严格 held-out SFT + 重训 DPO 已完成（v2 0.700，v1 0.750；20 条样本波动范围内）
-- vLLM 后端已接入（`AGRIVLM_BACKEND=vllm`），Linux 容器内 100 tokens ≈ 2s 已实测
-- 下一步：Linux/WSL2 实测 vLLM + 端到端 P95；补长尾农药商品名；扩大 held-out 评估样本量
+### 🔄 当前 — vLLM 与 100 条评估完成
+- vLLM 端到端 P95 **2.05s**（WSL2 客户端 20 次），transformers 后端 100 条 P95 29.0s
+- held-out 100 条：v2 **acc 0.800** 优于 v1 0.750；部署（compose api/vllm）已切到 `merged_agrivlm_heldout_v2`
+- 下一步：补长尾农药商品名（high 占比 50% 偏高）；healthy 误报专项；KB 类别均衡
 
 ### ⏳ 待执行
 | 阶段 | 入口 | 说明 |
 |---|---|---|
-| vLLM 实测 | `docker compose up vllm` + `scripts/vllm_client_smoke.py` | Linux/WSL2，端到端 P95 验证 |
-| 安全长尾 | `src/stage4/safety.py` | 登记库补常见商品名（阿米西达等） |
-| 评估样本扩大 | `python -m src.stage4.eval_pipeline --llm-n 100` | 20 条波动大，扩到 100 条更稳 |
+| 安全长尾 | `src/stage4/safety.py` | 登记库补常见商品名（阿米西达等），降低 ungrounded/high 占比 |
+| healthy 误报 | `src/stage4/prompt_engine.py` | 100 条中约 15 例 healthy 图被判病害，需在提示/后处理中加强“无病”判定 |
 | 知识库均衡 | `src/stage4/generate_pairs.py` | 部分类别模板偏少 |
 
 ## 环境信息
@@ -153,11 +162,11 @@ loguru:    已安装
 3. **Windows symlink 警告**：HF cache 降级模式，不影响使用
 4. **ModelScope 下载中断**：`model.safetensors.incomplete` 922MB 残留，可忽略
 5. **数据中图像路径**：`sft_train.jsonl` 中的 image 路径相对于 `data/raw/`，纯文本 SFT 不加载图像，Stage 4 RAG 时需要 `data/raw/images/plant_village/` 下能找到文件
-6. **评估口径**：以 `eval_pipeline.py` 为准（held-out 图像模式，20 条，报告 `eval/reports/stage4_eval.json`）；v1（SFT+旧 DPO）acc 0.750，v2（SFT+新 DPO held-out）acc 0.700；样本量小波动大
+6. **评估口径**：以 `eval_pipeline.py --llm-n 100` 为准（held-out 图像模式，报告 `eval/reports/stage4_eval_heldout_v2_n100.json`）；v2 acc 0.800、v1 acc 0.750；20 条时 v2 0.700 属抽样波动（CI ±18%）
 7. **Git 不在默认 PATH**：本机 Git 位于 `D:\BaiduNetdiskDownload\软件\git\Git`，已写入用户 PATH；新终端生效
 8. **LLM held-out 已严格**：SFT 已用 `--exclude` 剔除 607 条重训；DPO 基于新 SFT + 无泄漏偏好对重训（`stage3_heldout`），已消除次要泄漏
-9. **推理延迟**：单条约 12–25s；held-out 20 条 P95 23.9s；连续长跑会降频到 ~69s；4bit 省显存不提速（19.5s vs 14.9s）
-10. **安全三档已降误报**：no_pesticide / grounded → low，确无依据 → high；登记库 23 种 + KB 词表，长尾商品名仍会漏
+9. **推理延迟**：transformers 单条 12–25s；100 条 held-out P95 29.0s、avg 18–21s，连续长跑降频明显；vLLM 后端 P95 **2.05s**（100 tokens），但 6GB 下 `max-model-len=512` 会截断长答案；4bit 省显存不提速（19.5s vs 14.9s）
+10. **安全三档已降误报**：no_pesticide / grounded → low，确无依据 → high；登记库 23 种 + KB 词表，长尾商品名仍会漏；100 条中 high 占 50（多为长尾农药名导致的 ungrounded）
 11. **跨作物串味已缓解**：文本块 crop 不符降权 0.4 + 图像优先 + Stage1 提示；crop 填错时仍可能影响文本证据
 12. **Docker 已可用（避开 Hub）**：基于本地 `python:3.11-slim` / `redis:7.2` 构建 `agrivlm/api:0.3` 与 `agrivlm/vllm:0.3`，容器内 GPU、API 冒烟、vLLM 生成均实测通过；Hub 仍不可达，新基础镜像需离线导入
 13. **知识库覆盖**：已扩到 25 类 / 1230 条 / 111 chunks，但部分类别模板很少，分布不均衡
@@ -174,7 +183,9 @@ loguru:    已安装
 6. ~~安全三档 / 跨作物降权 / KB 25 类 / 4bit / held-out 图像评估~~ ✅ 已完成 (2026-12-06)
 7. ~~基于新 SFT 重训 DPO~~ ✅ 已完成 (2026-12-07)：`stage3_heldout` + `merged_agrivlm_heldout_v2`，acc 0.700
 8. ~~vLLM 后端接入~~ ✅ 已完成 (2026-12-07)：`VLLMBackend` + `serve.py --health-check` + 冒烟脚本；Linux 实测 100 tokens ≈ 2s
-9. 下一步：Linux/WSL2 端到端 P95 验证；扩大 held-out 评估样本量；补长尾农药商品名
+9. ~~Linux/WSL2 端到端 P95 验证~~ ✅ 已完成 (2026-12-08)：vLLM P95 2.05s
+10. ~~扩大 held-out 评估样本量~~ ✅ 已完成 (2026-12-08)：100 条，v2 acc 0.800 / v1 0.750
+11. 下一步：补长尾农药商品名（降低 high 占比）；healthy 误报专项；KB 类别均衡
 ```
 
 ## GitHub 状态
@@ -182,6 +193,7 @@ loguru:    已安装
 ```
 远程:  https://github.com/mumaliu121/AgriVLM.git
 分支:  main
+  HEAD     feat(eval)    vLLM P95 2.05s 实测 + held-out 100 条（v2 0.800），部署切 v2
   8d62089  feat(stage3)  DPO held-out 重训消除泄漏 + vLLM 后端接入
   1c54b2c  docs          严格 held-out SFT 结果 0.750 与产物说明
   36d1835  chore(deploy)   容器切到严格 held-out 合并模型
