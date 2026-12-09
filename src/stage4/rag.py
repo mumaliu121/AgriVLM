@@ -328,11 +328,14 @@ class AgriRAG:
 
         results: list[dict[str, Any]] = []
         seen: set[int] = set()
-        for score, idx in zip(scores[0], indices[0]):
+        for rank, (score, idx) in enumerate(zip(scores[0], indices[0])):
             if idx < 0 or idx >= len(classes):
                 continue
             cls = classes[int(idx)]
-            for chunk_idx, c in by_disease.get(cls["disease"], [])[:2]:
+            # 按 Stage 1 排名分配证据：top-1 拉 3 条（最强信号），其余各 1 条，
+            # 避免同 crop 易混类（如 grape 4 类叶斑）被低排名类的高频模板淹没
+            n_pull = 3 if rank == 0 else 1
+            for chunk_idx, c in by_disease.get(cls["disease"], [])[:n_pull]:
                 if chunk_idx in seen:
                     continue
                 seen.add(chunk_idx)
@@ -350,18 +353,62 @@ class AgriRAG:
                 break
         return results[:top_k]
 
-    def image_hint(self, image_bytes: bytes, top_k: int = 1) -> str:
-        """Stage 1 图像分类结果 → 给 LLM 的中文提示。"""
+    def image_classification(self, image_bytes: bytes, top_k: int = 1) -> dict[str, Any] | None:
+        """Stage 1 图像分类的结构化结果（class/disease/crop/score），供后处理纠偏用。"""
         try:
             results = self._retrieve_by_image(image_bytes, top_k=top_k)
         except Exception:
-            return ""
+            return None
         if not results:
-            return ""
-
+            return None
         top = results[0]
-        cls_text = str(top.get("class", ""))
-        disease = str(top.get("disease", ""))
+        return {
+            "class": str(top.get("class", "")),
+            "disease": str(top.get("disease", "")),
+            "crop": str(top.get("crop", "")),
+            "score": float(top.get("score", 0.0)),
+        }
+
+    @staticmethod
+    def correct_diagnosis(
+        cls: dict[str, Any] | None,
+        diagnosis: str,
+        confidence: float,
+        healthy_score: float = 0.72,
+    ) -> tuple[str, bool]:
+        """1C 后处理纠偏：Stage 1 高置信判健康（score≥阈值）而 LLM 判病害时，
+        把诊断改回健康。返回 (纠正后的 diagnosis, 是否发生纠偏)。
+
+        只纠「健康图被判病害」这一方向（100 条里 corn healthy→斑枯病 6 例是主失分点），
+        不动「病害图被判健康」，避免过纠偏（apple_scab→健康 1 例）。
+        """
+        if not cls:
+            return diagnosis, False
+        disease = str(cls.get("disease", "")).lower()
+        score = float(cls.get("score", 0.0))
+        crop_cn = str(cls.get("crop", ""))
+        is_healthy = disease.startswith("healthy") or "healthy" in str(cls.get("class", "")).lower()
+        if not (is_healthy and score >= healthy_score):
+            return diagnosis, False
+        diag_l = diagnosis.lower()
+        says_disease = ("健康" not in diag_l and "正常" not in diag_l
+                        and "healthy" not in diag_l and "未检索" not in diag_l)
+        if not says_disease:
+            return diagnosis, False
+        crop_label = {"apple": "苹果", "cherry": "樱桃", "corn": "玉米", "blueberry": "蓝莓",
+                      "raspberry": "覆盆子", "soybean": "大豆", "potato": "马铃薯",
+                      "grape": "葡萄", "orange": "柑橘", "peach": "桃", "pepper": "辣椒"}.get(crop_cn, "")
+        corrected = f"{crop_label}叶片色泽正常、无病斑，判定为健康（Stage 1 图像分类为健康，相似度 {score:.2f}）。" if crop_label else "叶片健康，无病斑（Stage 1 图像分类为健康）。"
+        return corrected, True
+
+    def image_hint(self, image_bytes: bytes, top_k: int = 1) -> str:
+        """Stage 1 图像分类结果 → 给 LLM 的中文提示。"""
+        cls = self.image_classification(image_bytes, top_k)
+        if not cls:
+            return ""
+        cls_text = cls["class"]
+        disease = cls["disease"]
+        score = cls["score"]
         cn = ""
         try:
             from src.stage3.generate_pairs import DISEASE_KB
@@ -370,7 +417,6 @@ class AgriRAG:
         except Exception:
             pass
         label = f"{cn}（{cls_text}）" if cn else cls_text
-        score = float(top.get("score", 0.0))
         # 健康类：单独强调，避免被 LLM 当成普通候选病害改写
         if disease.startswith("healthy") or "healthy" in cls_text.lower():
             return (

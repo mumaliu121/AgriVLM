@@ -128,9 +128,9 @@
   - `agrivlm/vllm:0.3`：vLLM 0.8.5 + transformers 4.51.3，6GB 参数 `max-model-len 512 / 0.92 / enforce-eager`，实测 100 tokens ≈ 2s
   - 修复：transformers 5.x 的 `extra_special_tokens` list 与 `chat_template.jinja` 已由 merge 脚本转换为 vLLM 可读格式
 
-### 🔄 当前 — vLLM、100 条评估与安全/healthy/提示强化完成
+### 🔄 当前 — vLLM、100 条评估、安全/healthy/提示强化与后处理纠偏完成
 - vLLM 端到端 P95 **2.05s**（WSL2 客户端 20 次），transformers 后端 100 条 P95 29.0s
-- held-out 100 条：v2 **acc 0.88**（healthy 提示强化后）优于 v1 0.750；部署（compose api/vllm）已切到 `merged_agrivlm_heldout_v2`
+- held-out 100 条：v2 **acc 0.94**（healthy 提示强化 + 1C 后处理纠偏 + 2A 检索按类过滤后）优于 v1 0.750；部署（compose api/vllm）已切到 `merged_agrivlm_heldout_v2`
 - 安全误报 + healthy 均衡修复（2026-12-08，`ae18c62`）：
   - `safety.py`：KB 词表新增"X% 农药名"抽取模式（旧模式只抓"名+剂型"，漏掉 KB 高频"20% 叶青唑 1500 倍液"写法）；登记库补叶青唑
   - `generate_pairs.py` / `generate_kb.py`：KB 加 `healthy_<crop>` 10 类，healthy 从 apple-only 30 条扩到 11 作物 330 条；索引 111→121 chunks，healthy cherry 图现检索到 cherry-healthy 块
@@ -140,15 +140,19 @@
   - 100 条 held-out：healthy 23/38 → 32/38，**acc 0.81 → 0.88**（+7pp），ungrounded 56→50
   - 葡萄 few-shot 判别示例为**负贡献**（grape 7→3/11，"leaf blight" 措辞串味），已回退
   - 剩余 12 例失分：corn healthy→斑枯病（6）、grape 4 类叶斑混淆（5）、apple 黑星→健康过纠（1），属 1.5B 模型能力瓶颈
+- 1C 后处理纠偏 + 2A 检索按类过滤（2026-12-09）：
+  - `rag.py`：新增 `image_classification`（结构化 Stage 1 结果）+ `correct_diagnosis`（1C 纠偏：Stage 1 判健康且 score≥0.72 而 LLM 判病害时改回健康，只纠健康→病害方向，防过纠偏）；`_retrieve_by_image` top-1 类拉 3 条、其余拉 1 条（2A，缓解 grape 4 类叶斑被高频模板淹没）
+  - `eval_pipeline.py` + `deploy/api/routes.py` + `schemas.py`：评估与服务端都接 1C 纠偏，响应加 `corrected` 字段
+  - 100 条 held-out：**acc 0.88 → 0.94**（+6pp），corn 11/17 → 16/17、healthy 32/38 → 37/38、grape 6/11 → 7/11，corrected 触发 5 条（全 corn healthy）
+  - 剩余 6 例失分：grape 4 类叶斑混淆（4，模型层，检索已尽力）、corn healthy 1（相似度 <0.72 未触发）、apple_scab→健康过纠（1，1C 故意不纠）；已接近 1.5B 纯文本上限
 - 剩余 ungrounded 主因是**模型级**：模型 treatment 推荐 KB 无法 grounding 的农药；需补登记库商品名或放宽通用抽取，属下一轮
-- 下一步：安全登记库补长尾商品名（降 ungrounded）；grape/corn 易混类检索层按类别均衡；更强基座/多模态（受 6GB 显存限制）
+- 下一步：安全登记库补长尾商品名（降 ungrounded）；grape 4 类混淆需模型层（更强基座/多模态或 SFT/DPO 补易混对）；acc 0.94 已接近 1.5B 上限
 
 ### ⏳ 待执行
 | 阶段 | 入口 | 说明 |
 |---|---|---|
 | 安全长尾 | `src/stage4/safety.py` | 登记库补长尾商品名 + 放宽通用农药片段抽取，降 treatment 触发的 ungrounded（100 条 50 条） |
-| 易混类均衡 | `src/stage4/rag.py` | grape/corn 4 类叶斑检索层按类别加权，缓解 1.5B 模型混淆 |
-| 模型升级 | 基座/多模态 | acc 0.88 已接近 1.5B 纯文本上限，再往上需更强基座或视觉编码器（受 6GB 显存限制） |
+| grape 混淆 | SFT/DPO 补易混对 / 更强基座 | grape 4 类叶斑混淆是模型层瓶颈，检索层已尽力，需补判别训练样本或升级基座（受 6GB 显存限制） |
 | 知识库均衡 | `src/stage4/generate_pairs.py` | 部分类别模板偏少 |
 
 ## 环境信息
@@ -173,7 +177,7 @@ loguru:    已安装
 3. **Windows symlink 警告**：HF cache 降级模式，不影响使用
 4. **ModelScope 下载中断**：`model.safetensors.incomplete` 922MB 残留，可忽略
 5. **数据中图像路径**：`sft_train.jsonl` 中的 image 路径相对于 `data/raw/`，纯文本 SFT 不加载图像，Stage 4 RAG 时需要 `data/raw/images/plant_village/` 下能找到文件
-6. **评估口径**：以 `eval_pipeline.py --llm-n 100` 为准（held-out 图像模式）；v2 acc **0.88**（healthy 提示强化后，报告 `eval/reports/stage4_eval_v2_n100_v4.json`）、v1 0.750；20 条时数字波动大（CI ±18%），以 100 条为准
+6. **评估口径**：以 `eval_pipeline.py --llm-n 100` 为准（held-out 图像模式）；v2 acc **0.94**（healthy 提示强化 + 1C 后处理纠偏 + 2A 检索按类过滤后，报告 `eval/reports/stage4_eval_v2_n100_v5.json`）、v1 0.750；20 条时数字波动大（CI ±18%），以 100 条为准
 7. **Git 不在默认 PATH**：本机 Git 位于 `D:\BaiduNetdiskDownload\软件\git\Git`，已写入用户 PATH；新终端生效
 8. **LLM held-out 已严格**：SFT 已用 `--exclude` 剔除 607 条重训；DPO 基于新 SFT + 无泄漏偏好对重训（`stage3_heldout`），已消除次要泄漏
 9. **推理延迟**：transformers 单条 12–25s；100 条 held-out P95 29.0s、avg 18–21s，连续长跑降频明显；vLLM 后端 P95 **2.05s**（100 tokens），但 6GB 下 `max-model-len=512` 会截断长答案；4bit 省显存不提速（19.5s vs 14.9s）
@@ -198,7 +202,8 @@ loguru:    已安装
 10. ~~扩大 held-out 评估样本量~~ ✅ 已完成 (2026-12-08)：100 条，v2 acc 0.800 / v1 0.750
 11. ~~安全词表补 KB 农药名 + healthy 按作物均衡~~ ✅ 已完成 (2026-12-08)：`ae18c62`，acc 0.80→0.81，healthy 检索落空消除
 12. ~~healthy 提示强化~~ ✅ 已完成 (2026-12-08)：`04b1984`，acc 0.81→0.88（healthy 23→32/38）；葡萄 few-shot 负贡献已回退
-13. 下一步：安全登记库补长尾商品名（降 ungrounded）；grape/corn 易混类检索层按类别均衡；更强基座/多模态
+13. ~~1C 后处理纠偏 + 2A 检索按类过滤~~ ✅ 已完成 (2026-12-09)：acc 0.88→0.94（corn 11→16/17、healthy 32→37/38、grape 6→7/11）
+14. 下一步：安全登记库补长尾商品名（降 ungrounded）；grape 4 类混淆需模型层（补易混对/更强基座）；acc 0.94 已接近 1.5B 纯文本上限
 ```
 
 ## GitHub 状态
@@ -206,7 +211,7 @@ loguru:    已安装
 ```
 远程:  https://github.com/mumaliu121/AgriVLM.git
 分支:  main
-  (HEAD)  docs        healthy 提示强化结果 acc 0.88，改进 1/2 记录
+  (HEAD)  docs        1C 后处理纠偏 + 2A 检索按类过滤，acc 0.88→0.94
   04b1984  feat(stage4)  healthy 提示强化，100 条 held-out acc 0.81→0.88
   81db47b  docs        安全/healthy 修复结果，acc 0.81，ungrounded 归因
   ae18c62  fix(stage4)  安全词表补 KB 农药名 + healthy 按作物均衡

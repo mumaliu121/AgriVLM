@@ -30,3 +30,4 @@ class DiagnosisResult(BaseModel):
         description="是否有依据: grounded|ungrounded|no_pesticide|unknown",
     )
     latency_ms: float | None = Field(default=None, description="服务端耗时（毫秒）")
+    corrected: bool = Field(default=False, description="是否经 Stage 1 图像分类后处理纠偏（健康→病害改判）")

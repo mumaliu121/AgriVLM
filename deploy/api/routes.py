@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, Form, Request, UploadFile
 
 from deploy.api.schemas import DiagnosisResult
+from src.stage4.rag import AgriRAG
 
 router = APIRouter()
 
@@ -34,6 +35,15 @@ async def diagnose(
     hint = state.rag.image_hint(img_bytes)
     answer = state.prompt.diagnose(description, context, crop=crop, image_desc=hint)
     checked = state.safety.check(answer, context)
+    # 1C 后处理纠偏：Stage 1 高置信判健康而 LLM 判病害时改回健康
+    img_cls = state.rag.image_classification(img_bytes)
+    new_diag, corrected = AgriRAG.correct_diagnosis(
+        img_cls, checked.get("diagnosis", ""), checked.get("confidence", 0.0)
+    )
+    if corrected:
+        checked["diagnosis"] = new_diag
+        checked["confidence"] = 0.85
+        checked["corrected"] = True
     checked["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
     return DiagnosisResult(**checked)
 

@@ -166,6 +166,14 @@ def llm_metrics(n: int = 20, held_out: bool = True) -> dict:
             context = rag.retrieve_text(symptom, crop=crop, top_k=5)
         answer = prompt.diagnose(symptom, context, crop=crop, image_desc=hint)
         checked = safety.check(answer, context)
+        # 1C 后处理纠偏：Stage 1 高置信判健康而 LLM 判病害时改回健康
+        corrected = False
+        if item["image"]:
+            img_cls = rag.image_classification(img_bytes)
+            new_diag, corrected = AgriRAG.correct_diagnosis(img_cls, checked.get("diagnosis", ""), checked.get("confidence", 0.0))
+            if corrected:
+                checked["diagnosis"] = new_diag
+                checked["confidence"] = 0.85
         latency = (time.perf_counter() - t0) * 1000
 
         text = (checked.get("diagnosis", "") + " " + " ".join(checked.get("treatment", []))).lower()
@@ -178,6 +186,7 @@ def llm_metrics(n: int = 20, held_out: bool = True) -> dict:
             "gold": disease,
             "diagnosis": checked.get("diagnosis", ""),
             "correct": bool(correct),
+            "corrected": corrected,
             "confidence": checked.get("confidence", 0.0),
             "grounding_status": checked.get("grounding_status", "unknown"),
             "risk_level": checked.get("risk_level", "medium"),
